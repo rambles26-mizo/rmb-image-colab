@@ -1,0 +1,211 @@
+# =====================================================================
+#  RMB Image Studio — Model Registry (version 2)
+# ---------------------------------------------------------------------
+#  ไฟล์นี้คือ "ศูนย์กลาง" ของโมเดลทั้งหมด ทั้ง Notebook (ขั้นที่ 3–4) และ Studio UI อ่านจากที่นี่
+#  หน้าเว็บไม่รู้จักชื่อโมเดลเลย มันอ่าน presets[*].capabilities แล้วแสดงช่องตามนั้น
+#
+#  ชั้นของข้อมูล (แยกกันเพื่อเพิ่มโมเดลได้สะอาด):
+#    sources  → ที่มาของไฟล์ (repo บน Hugging Face, gated หรือไม่, สัญญาอนุญาต)
+#    files    → ไฟล์จริงแต่ละไฟล์ (โฟลเดอร์ใน models/, ชื่อไฟล์, path ใน repo, ขนาดโดยประมาณ)
+#    bundles  → ชุดที่ติ๊กเลือกโหลดในขั้นที่ 3
+#    presets  → ตัวเลือกในหน้า Studio (ชี้ workflow + file key ของแต่ละ tag "RMB:<tag>")
+#    upscalers / chains → สเตจต่อท้าย (เผื่ออนาคต)
+#
+#  เพิ่มโมเดลใหม่: เพิ่ม files + bundles + presets + ไฟล์ workflow ใน workflows/ ไม่ต้องแก้โค้ด
+#  ไม่อยากแก้ไฟล์ใน repo: สร้าง RMB_Image_Source/models_registry.local.yaml บน Drive
+#  ด้วยโครงสร้างเดียวกัน ระบบจะ merge ทับให้อัตโนมัติ
+#
+#  แหล่งที่มา: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy (ตรวจรายชื่อไฟล์ 2026-12-14)
+#             https://docs.comfy.org/tutorials/image/ideogram/ideogram-4-6
+# =====================================================================
+
+version: 2
+
+# ---------------------------------------------------------------------
+#  storage: โฟลเดอร์โมเดลบน Drive
+#    search_paths = ลำดับการค้นหา ไฟล์แรกที่เจอชนะ (ไม่โหลดซ้ำถ้ามีอยู่แล้วที่ไหนก็ได้)
+#    download_to  = ที่เก็บไฟล์ที่โหลดใหม่ (เขียนได้ที่เดียว)
+#    rmb_video    = โฟลเดอร์ของ rmb-video-colab: อ่านอย่างเดียว ไม่ย้าย ไม่ลบ
+# ---------------------------------------------------------------------
+storage:
+  search_paths:
+    - {key: rmb_shared, path: /content/drive/MyDrive/ComfyUI/models, writable: true}
+    - {key: rmb_video, path: /content/drive/MyDrive/ComfyUI/RMB_Video_Source/models, writable: false}
+  download_to: rmb_shared
+  local_cache: /content/ComfyUI/models
+
+categories:
+  ideogram: "Ideogram 4.6"
+  upscaler: "Post-Upscaler"
+
+sources:
+  ideogram_comfy:
+    repo: ideogram-ai/Ideogram-4.6-dev-Comfy
+    gated: true
+    license: ideogram-4-6-non-commercial
+    terms_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy
+
+# ---------------------------------------------------------------------
+#  files: folder = โฟลเดอร์ย่อยใน models/   path = path ใน repo ของ source
+#  size_gb ใช้แสดงผลเท่านั้น ขั้นที่ 3 อ่านขนาดจริงจาก Hugging Face ตอนโหลด
+# ---------------------------------------------------------------------
+files:
+  ideo46_dit_int8:
+    category: ideogram
+    folder: diffusion_models
+    file: ideogram_4.6_int8_convrot.safetensors
+    source: ideogram_comfy
+    path: diffusion_models/ideogram_4.6_int8_convrot.safetensors
+    size_gb: 9.59
+  qwen3vl_8b_int8:
+    category: ideogram
+    folder: text_encoders
+    file: qwen3vl_8b_int8_convrot.safetensors
+    source: ideogram_comfy
+    path: text_encoders/qwen3vl_8b_int8_convrot.safetensors
+    size_gb: 9.35
+  ideo46_magic_lora:
+    category: ideogram
+    folder: loras
+    file: qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors
+    source: ideogram_comfy
+    path: loras/qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors
+    size_gb: 0.84
+  flux2_vae:
+    category: ideogram
+    folder: vae
+    file: flux2-vae.safetensors
+    source: ideogram_comfy
+    path: vae/flux2-vae.safetensors
+    size_gb: 0.34
+  # bf16 (สำหรับการ์ด 80 GB ใช้คู่กันเท่านั้น ไม่มี preset ให้ ใส่ใน local.yaml ถ้าจะใช้บน A100-80GB)
+  ideo46_dit_bf16:
+    category: ideogram
+    folder: diffusion_models
+    file: ideogram_4.6_bf16.safetensors
+    source: ideogram_comfy
+    path: diffusion_models/ideogram_4.6_bf16.safetensors
+    size_gb: 18.6
+  qwen3vl_8b_bf16:
+    category: ideogram
+    folder: text_encoders
+    file: qwen3vl_8b_bf16.safetensors
+    source: ideogram_comfy
+    path: text_encoders/qwen3vl_8b_bf16.safetensors
+    size_gb: 17.5
+
+bundles:
+  ideogram46_int8:
+    label: {th: "Ideogram 4.6 INT8 (ชุดหลัก ~20 GB)", en: "Ideogram 4.6 INT8 (core, ~20 GB)"}
+    category: ideogram
+    files: [ideo46_dit_int8, qwen3vl_8b_int8, ideo46_magic_lora, flux2_vae]
+  ideogram46_bf16:
+    label: {th: "Ideogram 4.6 bf16 (A100 80GB เท่านั้น ~36 GB)", en: "Ideogram 4.6 bf16 (A100 80GB only, ~36 GB)"}
+    category: ideogram
+    files: [ideo46_dit_bf16, qwen3vl_8b_bf16]
+
+# ---------------------------------------------------------------------
+#  presets: ตัวเลือกในหน้า Studio
+#    mode         = generate | edit
+#    workflow     = ไฟล์ใน workflows/ (API format, โหนดที่แก้ค่าได้มี _meta.title = "RMB:<tag>")
+#    models       = {tag: file key}  tag ตรงกับโหนด RMB:<tag>
+#    magic_prompt = ค่า Ideogram 4.6 Magic Prompt (Qwen3-VL + LoRA เขียน prompt ใหม่เป็น JSON caption)
+#    sampling     = ค่า Ideogram 4 Scheduler ของ 4.6 (ค่าเริ่มต้นของโหนดไม่ตรงกับ 4.6 จึงต้องตั้งเอง)
+#    capabilities = บอกหน้าเว็บว่าต้องแสดงอะไร
+#    hardware     = ค่าที่ต่างกันตาม GPU (คีย์ตรงกับ gpu_key ของ cu_ledger: L4, T4, A100, ...)
+#    inherits     = คัดลอกค่าทั้งหมดจาก preset อื่นแล้วทับด้วยค่าของตัวเอง (merge แบบ deep)
+# ---------------------------------------------------------------------
+presets:
+  ideogram46_t2i:
+    family: ideogram46
+    label: {th: "Ideogram 4.6 · สร้างภาพจากข้อความ", en: "Ideogram 4.6 · Text to Image"}
+    mode: generate
+    workflow: ideogram46_t2i.json
+    magic_workflow: ideogram46_magic_prompt.json
+    bundles: [ideogram46_int8]
+    models: {unet: ideo46_dit_int8, clip: qwen3vl_8b_int8, vae: flux2_vae, magic_lora: ideo46_magic_lora}
+    license_note: {th: "Ideogram 4.6 dev ใช้สัญญาอนุญาตแบบไม่ใช่เชิงพาณิชย์", en: "Ideogram 4.6 dev is licensed for non-commercial use"}
+    magic_prompt: {default: false, lora_strength: 1.0, max_length: 8192, temperature: 0.7, top_k: 20, top_p: 0.8}
+    sampling: {steps: 12, sampler: euler, mu: 1.25, std: 2.25, alpha: 0.25}
+    resolution:
+      aspects: ["1:1 (Square)", "2:3 (Portrait Photo)", "3:2 (Photo)", "3:4 (Portrait Standard)", "4:3 (Standard)",
+                "9:16 (Portrait Widescreen)", "16:9 (Widescreen)", "21:9 (Ultrawide)"]
+      default_aspect: "2:3 (Portrait Photo)"
+      megapixels: [1, 2, 4]
+      default_mp: 2
+      multiple: 32
+    capabilities: {refs: 0, batch_max: 4, snapback: false}
+    prompt_style: >-
+      Ideogram 4.6 image. One or two plain English sentences: subject, setting, composition, lighting and style.
+      Text that must appear in the image goes in double quotes. Under 80 words.
+    hardware:
+      L4: {default_mp: 2, magic_prompt: true}
+      A100: {default_mp: 2, magic_prompt: true}
+      T4: {default_mp: 1, max_mp: 1, magic_prompt: false, tier: best_effort}
+  ideogram46_edit:
+    inherits: ideogram46_t2i
+    label: {th: "Ideogram 4.6 · Precise Edit (1–5 ภาพ)", en: "Ideogram 4.6 · Precise Edit (1–5 images)"}
+    mode: edit
+    workflow: ideogram46_edit.json
+    magic_prompt: {default: true}
+    capabilities:
+      refs: {min: 1, max: 5, token_budget: 20480, patch_px: 32, ref_max_mp: 1.0}
+      batch_max: 4
+      snapback: {default: true, change_threshold: 15, blur: 8, feather: 60, shade_match: true}
+      source_max_mp: 2.0
+    prompt_style: >-
+      Ideogram 4.6 edit instruction. One short English sentence per change, each on its own line, naming what changes
+      and what stays the same. Refer to extra pictures as "image 2", "image 3" and so on (image 1 is the picture being edited).
+    hardware:
+      T4: {max_refs: 2, source_max_mp: 1.0}
+
+upscalers:
+  "off":
+    label: {th: "ปิด", en: "Off"}
+
+chains: {}
+
+# ---------------------------------------------------------------------
+#  guard: ป้ายเขียว/เหลือง/แดงเหนือปุ่ม GENERATE
+#    load = MP × (1 + ref_weight × จำนวนภาพอ้างอิงเพิ่ม) × จำนวนภาพใน batch ที่รันต่อกัน (ค่าประมาณเริ่มต้น)
+#    s_per_mp = วินาทีต่อ MP ต่อภาพ เมื่อยังไม่มีสถิติจริง (พอเรนเดอร์สำเร็จ Studio ใช้มัธยฐานจาก studio_stats.json)
+# ---------------------------------------------------------------------
+guard:
+  vram_gb: 24
+  load_overhead_s: 90
+  magic_prompt_s: 45
+  families:
+    ideogram46: {green_mp: 2.2, yellow_mp: 4.5, ref_weight: 0.35, s_per_mp: 30}
+  disk_min_gb: 5
+  drive_min_gb: 3
+
+bridge:
+  video_dest: /content/drive/MyDrive/ComfyUI/RMB_Video_Source/refmods/from_image
+
+prompt_chips:
+  - {label: "Studio light", text: "soft studio lighting"}
+  - {label: "Golden hour", text: "warm golden-hour light"}
+  - {label: "Neon night", text: "neon-lit night street, wet reflections"}
+  - {label: "Close-up", text: "close-up portrait"}
+  - {label: "Wide shot", text: "wide establishing shot"}
+  - {label: "35mm film", text: "shot on 35mm film, natural grain"}
+  - {label: "Poster", text: "bold poster layout with the title in large letters"}
+  - {label: "Flat vector", text: "flat vector illustration"}
+  - {label: "Anime", text: "anime key visual"}
+  - {label: "Product", text: "clean product shot on a seamless background"}
+
+edit_chips:
+  - {label: "Keep face", text: "Keep the person's face and identity exactly the same."}
+  - {label: "Keep background", text: "Keep the background unchanged."}
+  - {label: "Change outfit", text: "Change the outfit to "}
+  - {label: "Remove object", text: "Remove the "}
+  - {label: "Relight", text: "Relight the scene with "}
+  - {label: "Replace text", text: "Replace the text with \"\""}
+
+gemini:
+  model: gemini-3.8-flash
+  vision_max_px: 1024
+  diagnose_lines: 50
+
+quota:
+  project: "Image Studio"

@@ -1,0 +1,846 @@
+"""RMB Image Studio — เว็บเซิร์ฟเวอร์ (aiohttp) ที่คุม ComfyUI ผ่าน API 127.0.0.1:8188
+
+    python studio/server.py --work-dir /content/drive/MyDrive/ComfyUI/RMB_Image_Source --port 7870
+
+- หน้าเว็บ Studio + Dashboard ที่ /
+- ComfyUI เต็มรูปแบบผ่าน proxy ที่ /comfy/ (ใช้ tunnel แค่เส้นเดียว)
+- สถานะสดผ่าน WebSocket /ws/live (ทุก 1 วินาที)
+- ไม่รับและไม่เก็บ HF_TOKEN: การดาวน์โหลดโมเดลทำในขั้นที่ 3 ของ Notebook เท่านั้น
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import json
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+
+from aiohttp import ClientConnectorError, ClientSession, ClientTimeout, WSMsgType, web
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(REPO, "shared"))
+import bridge  # noqa: E402
+import imaging  # noqa: E402
+import models as model_status  # noqa: E402
+import notify  # noqa: E402
+import registry as regmod  # noqa: E402
+import workflow_builder as wb  # noqa: E402
+from comfy_client import ComfyClient  # noqa: E402
+from cu_ledger import CULedger, detect_gpu, gpu_key  # noqa: E402
+from gemini import Gemini, GeminiUnavailable  # noqa: E402
+from jobs import JobManager  # noqa: E402
+from monitor import Monitor  # noqa: E402
+from stats import Stats  # noqa: E402
+
+STATIC = os.path.join(HERE, "static")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
+UI_VERSION = "1.0.0"
+DEFAULT_WORK_DIR = "/content/drive/MyDrive/ComfyUI/RMB_Image_Source"
+HF_STATUS_FILE = os.environ.get("RMB_HF_STATUS", "/content/rmb_image_hf_status.json")
+UPLOAD_SUB = "uploads"
+TRASH = ".trash"
+
+
+# ======================================================================= logs
+class LogTail:
+    """อ่านเฉพาะส่วนที่เพิ่มของไฟล์ log ComfyUI เก็บ 3000 บรรทัด + log ของ Studio เอง"""
+
+    def __init__(self, path: str | None):
+        self.path = path
+        self.lines = collections.deque(maxlen=3000)   # (seq, level, source, text)
+        self.seq = 0
+        self._lock = threading.Lock()
+        if path:
+            threading.Thread(target=self._loop, daemon=True).start()
+
+    @staticmethod
+    def level(text: str) -> str:
+        t = text.lower()
+        if any(k in t for k in ("error", "traceback", "exception", "!!! ", "out of memory", "failed")):
+            return "error"
+        return "warn" if "warn" in t else "info"
+
+    def add(self, text: str, source: str = "studio"):
+        with self._lock:
+            self.seq += 1
+            self.lines.append((self.seq, self.level(text), source, time.strftime("%H:%M:%S ") + text))
+
+    def _loop(self):
+        pos, buf = 0, ""
+        while True:
+            try:
+                size = os.path.getsize(self.path)
+                if size < pos:
+                    pos = 0
+                if size > pos:
+                    with open(self.path, encoding="utf-8", errors="replace") as fh:
+                        fh.seek(pos)
+                        buf += fh.read(1_000_000)
+                        pos = fh.tell()
+                    *done, buf = buf.split("\n")
+                    for ln in done:
+                        ln = re.sub(r"\x1b\[[0-9;]*m", "", ln.rstrip("\r"))
+                        if ln.strip():
+                            with self._lock:
+                                self.seq += 1
+                                self.lines.append((self.seq, self.level(ln), "comfy", ln))
+            except OSError:
+                pass
+            time.sleep(1)
+
+    def since(self, seq: int, level: str = "all", limit: int = 400) -> list:
+        with self._lock:
+            out = [l for l in self.lines if l[0] > seq and (level == "all" or l[1] == level or
+                                                             (level == "warn" and l[1] == "error"))]
+        return out[-limit:]
+
+
+# ======================================================================= context
+class Ctx:
+    def __init__(self, args):
+        self.args = args
+        self.work_dir = args.work_dir
+        self.repo_dir = args.repo_dir
+        self.input_dir = args.input_dir
+        self.output_dir = args.output_dir
+        self.local_models_dir = args.local_models_dir
+        self.comfy = ComfyClient(args.comfy_url)
+        self.monitor = Monitor(self.work_dir)
+        self.stats = Stats(self.work_dir)
+        reg = self.registry(force=True)
+        self.cu = CULedger((reg.get("quota") or {}).get("project", "Image Studio"),
+                           path=os.environ.get("RMB_CU_LEDGER") or
+                           os.path.join(os.path.dirname(os.path.abspath(self.work_dir)), "colab_cu_ledger.json"))
+        self.log = LogTail(args.comfy_log)
+        self.gemini = Gemini(reg.get("gemini"))
+        self.gpu = os.environ.get("RMB_GPU") or gpu_key(detect_gpu())
+        self.started_at = time.time()
+        self.jobs: JobManager | None = None
+        self._models_cache = (0.0, None)
+        self._wf_cache: dict[str, tuple[float, dict]] = {}
+        self.git = self._git()
+
+    def log_studio(self, text: str):
+        self.log.add(text, "studio")
+
+    def _git(self) -> dict:
+        import subprocess
+        try:
+            out = subprocess.run(["git", "-C", self.repo_dir, "log", "-1", "--format=%h|%s|%cd", "--date=short"],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+            h, s, d = (out.split("|") + [None, None, None])[:3]
+            return {"commit": h or None, "subject": s, "date": d}
+        except Exception:  # noqa: BLE001
+            return {"commit": None, "subject": None, "date": None}
+
+    # ------------------------------------------------------------ registry + workflows
+    def registry(self, force=False) -> dict:
+        now = time.time()
+        if force or not hasattr(self, "_reg") or now - self._reg_at > 30:
+            self._reg = regmod.load_registry(self.repo_dir, self.work_dir)
+            self._reg_at = now
+        return self._reg
+
+    def preset(self, key: str) -> dict:
+        return regmod.preset(self.registry(), key, self.gpu)
+
+    def workflow(self, name: str) -> dict:
+        """ไฟล์ใน WORK_DIR/workflows/ (ที่ผู้ใช้แก้เอง) มาก่อน ไม่มีจึงใช้ของ repo"""
+        for d in (os.path.join(self.work_dir, "workflows"), os.path.join(self.repo_dir, "workflows")):
+            p = os.path.join(d, name)
+            if os.path.exists(p):
+                mt = os.path.getmtime(p)
+                hit = self._wf_cache.get(p)
+                if not hit or hit[0] != mt:
+                    self._wf_cache[p] = (mt, wb.load_workflow(p))
+                return self._wf_cache[p][1]
+        raise FileNotFoundError(f"ไม่พบ workflow {name}")
+
+    def models(self, force=False) -> dict:
+        at, data = self._models_cache
+        if force or data is None or time.time() - at > 20:
+            data = model_status.status(self.registry(), self.local_models_dir)
+            self._models_cache = (time.time(), data)
+        return data
+
+    # ------------------------------------------------------------ files
+    def input_exists(self, rel: str) -> bool:
+        p = safe_join(self.input_dir, rel)
+        return bool(p and os.path.isfile(p))
+
+    def image_size(self, rel: str) -> list[int] | None:
+        p = safe_join(self.output_dir, rel)
+        try:
+            from PIL import Image
+            with Image.open(p) as im:
+                return [im.width, im.height]
+        except Exception:  # noqa: BLE001
+            return None
+
+    def output_to_input(self, rel: str, sub: str = "from_output") -> str:
+        src = safe_join(self.output_dir, rel)
+        if not src or not os.path.isfile(src):
+            raise FileNotFoundError(rel)
+        with open(src, "rb") as fh:
+            data = fh.read()
+        p = self.preset("ideogram46_edit")
+        max_mp = float((p.get("hw") or {}).get("source_max_mp") or (p.get("capabilities") or {}).get("source_max_mp", 2.0))
+        png, _, _ = imaging.prepare(data, max_mp)
+        name = f"{sub}/{os.path.splitext(os.path.basename(rel))[0]}.png"
+        dst = os.path.join(self.input_dir, name)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst + ".part", "wb") as fh:
+            fh.write(png)
+        os.replace(dst + ".part", dst)
+        return name
+
+    def write_sidecar(self, rel: str, job: dict, v: dict) -> None:
+        p = safe_join(self.output_dir, rel)
+        if not p:
+            return
+        req = job["request"]
+        meta = {"job": job["id"], "variant": v["i"] + 1, "preset": req["preset"], "mode": req["mode"],
+                "prompt": v["prompt"], "caption": v.get("caption"), "magic": req.get("magic"),
+                "magic_seed": req.get("magic_seed"), "seed": v["seed"], "steps": req["steps"],
+                "aspect": req.get("aspect"), "megapixels": req.get("megapixels"), "size": v.get("size"),
+                "source": req.get("source"), "refs": req.get("refs"), "snapback": req.get("snapback"),
+                "chain": req.get("chain") or None, "render_s": v.get("render_s"),
+                "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+        try:
+            with open(os.path.splitext(p)[0] + ".json", "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+
+
+def safe_join(base: str, rel: str) -> str | None:
+    if not rel or "\x00" in rel:
+        return None
+    p = os.path.realpath(os.path.join(base, rel))
+    b = os.path.realpath(base)
+    return p if p == b or p.startswith(b + os.sep) else None
+
+
+def J(data, status=200):
+    return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+def hf_status() -> dict:
+    try:
+        with open(HF_STATUS_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {"state": "unknown", "text": "ยังไม่ได้ตรวจ (รันขั้นที่ 3 ของ Notebook)"}
+
+
+routes = web.RouteTableDef()
+
+
+# ======================================================================= state
+def ui_state(ctx: Ctx) -> dict:
+    reg = ctx.registry()
+    presets = {}
+    for k in (reg.get("presets") or {}):
+        p = ctx.preset(k)
+        presets[k] = {kk: p.get(kk) for kk in ("label", "mode", "capabilities", "resolution", "sampling", "magic_prompt",
+                                               "license_note", "prompt_style", "hw", "family")}
+    return {"version": UI_VERSION, "git": ctx.git, "gpu": ctx.gpu, "presets": presets,
+            "chips": reg.get("prompt_chips") or [], "edit_chips": reg.get("edit_chips") or [],
+            "guard": reg.get("guard") or {}, "timing": ctx.stats.timing(), "models": ctx.models(),
+            "gemini": ctx.gemini.status(), "hf": hf_status(), "bridge": bool((reg.get("bridge") or {}).get("video_dest")),
+            "video_fits": list(bridge.VIDEO_SIZES), "local_merged": bool(reg.get("_local_merged"))}
+
+
+def system_status(ctx: Ctx) -> dict:
+    snap = ctx.monitor.snapshot()
+    j = ctx.jobs
+    cur = j.public(j.current) if j and j.current else None
+    return {"comfy": {"online": ctx.comfy.online, "ws": ctx.comfy.ws_connected, "queue": ctx.comfy.queue,
+                      "render": ctx.comfy.render},
+            "gpu": snap["gpu"], "system": snap["system"], "drive": snap["drive"], "io": snap["io"],
+            "uptime_s": snap["uptime_s"], "gpu_history": snap["gpu_history"][-30:],
+            "job": cur, "queued": sum(1 for x in (j.jobs.values() if j else []) if x["status"] == "queued"),
+            "cu": cu_brief(ctx), "hf": hf_status(), "gemini": gemini_brief(ctx), "preview_seq": ctx.comfy.preview["seq"]}
+
+
+def gemini_brief(ctx: Ctx) -> dict:
+    if not ctx.gemini.enabled:
+        return {"state": "off"}
+    h = ctx.gemini._health
+    return h[1] if h else {"state": "checking"}
+
+
+def cu_brief(ctx: Ctx) -> dict:
+    try:
+        s = ctx.cu.summary()
+        return {"balance": s.get("balance"), "rate": s.get("rate"), "gpu": s.get("gpu")}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:200]}
+
+
+@routes.get("/")
+async def index(request):
+    return web.FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+@routes.get("/api/state")
+async def api_state(request):
+    return J(await asyncio.to_thread(ui_state, request.app["ctx"]))
+
+
+@routes.get("/api/system-status")
+async def api_system_status(request):
+    return J(system_status(request.app["ctx"]))
+
+
+@routes.get("/api/models")
+async def api_models(request):
+    ctx = request.app["ctx"]
+    return J(await asyncio.to_thread(ctx.models, True))
+
+
+@routes.get("/api/logs")
+async def api_logs(request):
+    ctx = request.app["ctx"]
+    seq = int(request.query.get("since", 0) or 0)
+    return J({"lines": ctx.log.since(seq, request.query.get("level", "all"))})
+
+
+# ======================================================================= inputs (image 1–5)
+def _list_images(base: str, limit: int = 300) -> list[dict]:
+    out = []
+    if not os.path.isdir(base):
+        return out
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]
+        for f in files:
+            if f.lower().endswith(IMAGE_EXT) and not f.startswith("."):
+                p = os.path.join(root, f)
+                try:
+                    mt = os.path.getmtime(p)
+                except OSError:
+                    continue
+                out.append({"name": os.path.relpath(p, base).replace(os.sep, "/"), "mtime": mt})
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out[:limit]
+
+
+@routes.get("/api/inputs")
+async def api_inputs(request):
+    return J({"files": await asyncio.to_thread(_list_images, request.app["ctx"].input_dir)})
+
+
+@routes.get("/api/inputs/{path:.+}")
+async def api_input_file(request):
+    ctx = request.app["ctx"]
+    p = safe_join(ctx.input_dir, request.match_info["path"])
+    if not p or not os.path.isfile(p):
+        raise web.HTTPNotFound()
+    return await _image_response(request, p)
+
+
+@routes.post("/api/upload")
+async def api_upload(request):
+    """multipart: file + role (source | ref) → ย่อให้พอดีงบ แล้วเก็บใน inputs/uploads/"""
+    ctx = request.app["ctx"]
+    reader = await request.multipart()
+    role, data, fname = "ref", None, "image.png"
+    async for part in reader:
+        if part.name == "role":
+            role = (await part.text()).strip()
+        elif part.name == "file":
+            fname = part.filename or fname
+            data = await part.read(decode=False)
+    if not data:
+        return J({"error": "ไม่มีไฟล์"}, 400)
+    p = ctx.preset("ideogram46_edit")
+    caps, hw = p.get("capabilities") or {}, p.get("hw") or {}
+    max_mp = float(hw.get("source_max_mp") or caps.get("source_max_mp", 2.0)) if role == "source" else \
+        float((caps.get("refs") or {}).get("ref_max_mp", 1.0))
+    try:
+        png, w, h = await asyncio.to_thread(imaging.prepare, data, max_mp)
+    except Exception as e:  # noqa: BLE001
+        return J({"error": f"อ่านภาพไม่ได้: {e}"}, 400)
+    import hashlib
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(fname))[0])[:32] or "image"
+    name = f"{UPLOAD_SUB}/{stem}_{hashlib.sha1(png).hexdigest()[:8]}.png"
+    dst = os.path.join(ctx.input_dir, name)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if not os.path.exists(dst):
+        with open(dst + ".part", "wb") as fh:
+            fh.write(png)
+        os.replace(dst + ".part", dst)
+    ctx.log_studio(f"upload {name} {w}×{h} ({role})")
+    return J({"name": name, "width": w, "height": h, "tokens": imaging.tokens(w, h)})
+
+
+@routes.post("/api/inputs/from-output")
+async def api_from_output(request):
+    """ปุ่ม Edit this: คัดลอกผลงานไปเป็นภาพต้นฉบับของ Precise Edit"""
+    ctx = request.app["ctx"]
+    body = await request.json()
+    try:
+        name = await asyncio.to_thread(ctx.output_to_input, body.get("file", ""), "from_output")
+    except FileNotFoundError:
+        return J({"error": "ไม่พบไฟล์"}, 404)
+    w, h = await asyncio.to_thread(_size_of, os.path.join(ctx.input_dir, name))
+    return J({"name": name, "width": w, "height": h, "tokens": imaging.tokens(w, h)})
+
+
+def _size_of(path: str) -> tuple[int, int]:
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.width, im.height
+
+
+@routes.post("/api/token-budget")
+async def api_budget(request):
+    ctx = request.app["ctx"]
+    body = await request.json()
+    sizes = []
+    for name in [body.get("source")] + list(body.get("refs") or []):
+        p = safe_join(ctx.input_dir, name) if name else None
+        if p and os.path.isfile(p):
+            sizes.append(await asyncio.to_thread(_size_of, p))
+    limit = int(((ctx.preset("ideogram46_edit").get("capabilities") or {}).get("refs") or {}).get("token_budget", 20480))
+    return J(imaging.budget(sizes, limit))
+
+
+# ======================================================================= outputs
+def _list_outputs(ctx: Ctx, limit: int) -> list[dict]:
+    items = _list_images(ctx.output_dir, limit)
+    favs = set(_load_json(os.path.join(ctx.work_dir, "favorites.json"), []))
+    out = []
+    for it in items:
+        p = os.path.join(ctx.output_dir, it["name"])
+        meta = _load_json(os.path.splitext(p)[0] + ".json", {})
+        out.append({"file": it["name"], "mtime": it["mtime"], "fav": it["name"] in favs,
+                    **{k: meta.get(k) for k in ("prompt", "caption", "seed", "mode", "size", "job", "variant",
+                                                "render_s", "preset", "source", "refs", "magic", "aspect",
+                                                "megapixels", "snapback", "magic_seed", "steps")}})
+    return out
+
+
+def _load_json(path: str, default):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+@routes.get("/api/outputs")
+async def api_outputs(request):
+    ctx = request.app["ctx"]
+    limit = min(500, int(request.query.get("limit", 120) or 120))
+    return J({"files": await asyncio.to_thread(_list_outputs, ctx, limit)})
+
+
+@routes.get("/api/outputs/{path:.+}")
+async def api_output_file(request):
+    ctx = request.app["ctx"]
+    p = safe_join(ctx.output_dir, request.match_info["path"])
+    if not p or not os.path.isfile(p):
+        raise web.HTTPNotFound()
+    return await _image_response(request, p)
+
+
+async def _image_response(request, p: str):
+    if request.query.get("thumb"):
+        try:
+            data = await asyncio.to_thread(imaging.thumbnail, p, int(request.query.get("thumb") or 512))
+            return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})
+        except Exception:  # noqa: BLE001
+            pass
+    headers = {"Cache-Control": "max-age=60"}
+    if request.query.get("download"):
+        headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(p)}"'
+    return web.FileResponse(p, headers=headers)
+
+
+@routes.delete("/api/outputs/{path:.+}")
+async def api_output_delete(request):
+    """ย้ายไป outputs/.trash/ (ไม่ลบถาวร)"""
+    ctx = request.app["ctx"]
+    rel = request.match_info["path"]
+    p = safe_join(ctx.output_dir, rel)
+    if not p or not os.path.isfile(p):
+        raise web.HTTPNotFound()
+    dst = os.path.join(ctx.output_dir, TRASH, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.move(p, dst)
+    side = os.path.splitext(p)[0] + ".json"
+    if os.path.exists(side):
+        shutil.move(side, os.path.splitext(dst)[0] + ".json")
+    return J({"ok": True})
+
+
+@routes.get("/api/favorites")
+async def api_favorites(request):
+    ctx = request.app["ctx"]
+    return J({"files": _load_json(os.path.join(ctx.work_dir, "favorites.json"), [])})
+
+
+@routes.post("/api/favorites")
+async def api_favorites_toggle(request):
+    ctx = request.app["ctx"]
+    body = await request.json()
+    path = os.path.join(ctx.work_dir, "favorites.json")
+    favs = _load_json(path, [])
+    f = body.get("file")
+    if f in favs:
+        favs.remove(f)
+    elif f:
+        favs.append(f)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(favs, fh, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+    return J({"files": favs})
+
+
+@routes.get("/api/preview")
+async def api_preview(request):
+    pv = request.app["ctx"].comfy.preview
+    if not pv["data"]:
+        raise web.HTTPNoContent()
+    return web.Response(body=pv["data"], content_type=pv["mime"], headers={"Cache-Control": "no-store"})
+
+
+# ======================================================================= jobs
+@routes.get("/api/jobs")
+async def api_jobs(request):
+    return J({"jobs": request.app["ctx"].jobs.list()})
+
+
+@routes.post("/api/jobs")
+async def api_jobs_create(request):
+    ctx = request.app["ctx"]
+    try:
+        body = await request.json()
+        job = ctx.jobs.create(body)
+    except (ValueError, KeyError) as e:
+        return J({"error": str(e)}, 400)
+    except Exception as e:  # noqa: BLE001
+        return J({"error": f"{type(e).__name__}: {e}"}, 500)
+    return J(job)
+
+
+@routes.get("/api/jobs/{jid}")
+async def api_job(request):
+    ctx = request.app["ctx"]
+    jid = request.match_info["jid"]
+    if jid not in ctx.jobs.jobs:
+        raise web.HTTPNotFound()
+    return J(ctx.jobs.public(jid))
+
+
+@routes.post("/api/jobs/{jid}/cancel")
+async def api_job_cancel(request):
+    ctx = request.app["ctx"]
+    jid = request.match_info["jid"]
+    ok = ctx.jobs.cancel(jid)
+    if ok and ctx.jobs.current == jid:
+        try:
+            await ctx.comfy.interrupt()
+        except Exception:  # noqa: BLE001
+            pass
+    return J({"ok": ok})
+
+
+@routes.post("/api/magic-preview")
+async def api_magic_preview(request):
+    """รันเฉพาะ Magic Prompt (Qwen3-VL + LoRA) แล้วคืน caption ให้ผู้ใช้แก้ก่อนเรนเดอร์จริง"""
+    ctx = request.app["ctx"]
+    body = await request.json()
+    key = body.get("preset") or "ideogram46_t2i"
+    try:
+        p = ctx.preset(key)
+        wf = ctx.workflow(p.get("magic_workflow") or "ideogram46_magic_prompt.json")
+        req = {"prompt": str(body.get("prompt") or "").strip(), "magic_seed": int(body.get("magic_seed", 42)),
+               "aspect": body.get("aspect"), "megapixels": body.get("megapixels")}
+        if p["mode"] == "edit":
+            req["source"] = body.get("source") if body.get("source") and ctx.input_exists(body["source"]) else None
+            if not req["source"]:
+                return J({"error": "เลือกภาพต้นฉบับก่อน"}, 400)
+            req["refs"] = [r for r in body.get("refs") or [] if ctx.input_exists(r)]
+        if not req["prompt"]:
+            return J({"error": "ยังไม่ได้พิมพ์ prompt"}, 400)
+        prompt = wb.build_magic_preview(wf, p, ctx.registry()["files"], req)
+        pid = await ctx.comfy.submit(prompt)
+        outputs = await ctx.comfy.wait(pid)
+    except Exception as e:  # noqa: BLE001
+        return J({"error": str(e)[:1000]}, 500)
+    caption = None
+    for nid, out in (outputs or {}).items():
+        if wb.title(prompt.get(nid, {})) == "RMB:caption" and out.get("text"):
+            caption = out["text"][0] if isinstance(out["text"], list) else out["text"]
+    if caption is None:
+        return J({"error": "Magic Prompt ไม่คืนข้อความ"}, 500)
+    return J({"caption": caption})
+
+
+@routes.post("/api/interrupt")
+async def api_interrupt(request):
+    ctx = request.app["ctx"]
+    if ctx.jobs.current:
+        ctx.jobs.cancel(ctx.jobs.current)
+    try:
+        await ctx.comfy.interrupt()
+    except Exception as e:  # noqa: BLE001
+        return J({"error": str(e)}, 502)
+    return J({"ok": True})
+
+
+@routes.post("/api/free")
+async def api_free(request):
+    await request.app["ctx"].comfy.free()
+    return J({"ok": True})
+
+
+# ======================================================================= bridge / CU / AI
+@routes.post("/api/send-to-video")
+async def api_send_to_video(request):
+    ctx = request.app["ctx"]
+    body = await request.json()
+    p = safe_join(ctx.output_dir, body.get("file", ""))
+    if not p or not os.path.isfile(p):
+        return J({"error": "ไม่พบไฟล์"}, 404)
+    dest = (ctx.registry().get("bridge") or {}).get("video_dest")
+    if not dest:
+        return J({"error": "ไม่ได้ตั้ง bridge.video_dest ใน registry"}, 400)
+    meta = _load_json(os.path.splitext(p)[0] + ".json", {})
+    meta["file"] = body.get("file")
+    try:
+        res = await asyncio.to_thread(bridge.send, p, dest, meta=meta, fit=body.get("fit"))
+    except FileNotFoundError as e:
+        return J({"error": str(e)}, 404)
+    ctx.log_studio(f"send-to-video {body.get('file')} → refmods/{res['refmods_name']}")
+    return J(res)
+
+
+@routes.get("/api/cu")
+async def api_cu(request):
+    ctx = request.app["ctx"]
+    return J(await asyncio.to_thread(ctx.cu.summary))
+
+
+@routes.post("/api/cu")
+async def api_cu_update(request):
+    ctx = request.app["ctx"]
+    body = await request.json()
+    try:
+        if body.get("action") == "set":
+            await asyncio.to_thread(ctx.cu.set_balance, float(body["balance"]))
+        elif body.get("action") == "add":
+            await asyncio.to_thread(ctx.cu.add, float(body["amount"]))
+        else:
+            return J({"error": "action ต้องเป็น set หรือ add"}, 400)
+    except (KeyError, ValueError) as e:
+        return J({"error": str(e)}, 400)
+    return J(await asyncio.to_thread(ctx.cu.summary))
+
+
+async def _plain_translate(text: str) -> str:
+    def run():
+        from deep_translator import GoogleTranslator
+        return GoogleTranslator(source="auto", target="en").translate(text)
+    return await asyncio.to_thread(run)
+
+
+@routes.post("/api/ai/enhance")
+async def api_ai_enhance(request):
+    ctx = request.app["ctx"]
+    body = await request.json()
+    text = str(body.get("text") or "").strip()
+    if not text:
+        return J({"error": "ไม่มีข้อความ"}, 400)
+    p = ctx.preset(body.get("preset") or "ideogram46_t2i")
+    try:
+        if ctx.gemini.enabled:
+            out = await asyncio.to_thread(ctx.gemini.enhance, text, style=p.get("prompt_style", ""), mode=p["mode"])
+            return J({"text": out, "engine": "gemini"})
+        return J({"text": await _plain_translate(text), "engine": "translate"})
+    except Exception as e:  # noqa: BLE001
+        return J({"error": f"{type(e).__name__}: {str(e)[:300]}"}, 502)
+
+
+@routes.post("/api/ai/diagnose")
+async def api_ai_diagnose(request):
+    ctx = request.app["ctx"]
+    lines = [l[3] for l in ctx.log.since(0, "all", 200)]
+    try:
+        out = await asyncio.to_thread(ctx.gemini.diagnose, lines, f"GPU {ctx.gpu}")
+    except GeminiUnavailable as e:
+        return J({"error": str(e)}, 400)
+    except Exception as e:  # noqa: BLE001
+        return J({"error": f"{type(e).__name__}: {str(e)[:300]}"}, 502)
+    return J({"text": out})
+
+
+# ======================================================================= live
+@routes.get("/ws/live")
+async def ws_live(request):
+    ctx = request.app["ctx"]
+    ws = web.WebSocketResponse(heartbeat=25)
+    await ws.prepare(request)
+    seq = max(0, ctx.log.seq - 300)
+    watch = {"job": None}
+
+    async def reader():
+        async for msg in ws:
+            if msg.type == WSMsgType.TEXT:
+                try:
+                    watch["job"] = json.loads(msg.data).get("job")
+                except Exception:  # noqa: BLE001
+                    pass
+
+    rt = asyncio.create_task(reader())
+    try:
+        while not ws.closed:
+            payload = {"type": "tick", "status": system_status(ctx)}
+            new = ctx.log.since(seq, limit=300)
+            if new:
+                seq = new[-1][0]
+                payload["log"] = new
+            jid = watch["job"]
+            if jid and jid in ctx.jobs.jobs:
+                payload["watch"] = ctx.jobs.public(jid)
+            await ws.send_str(json.dumps(payload, ensure_ascii=False))
+            await asyncio.sleep(1)
+    except (ConnectionResetError, RuntimeError):
+        pass
+    finally:
+        rt.cancel()
+    return ws
+
+
+# ------------------------------------------------------------ ComfyUI proxy (/comfy/...)
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
+       "transfer-encoding", "upgrade", "host", "content-length"}
+
+
+@routes.route("*", "/comfy")
+async def comfy_root(request):
+    raise web.HTTPFound("/comfy/")
+
+
+@routes.route("*", "/comfy/{tail:.*}")
+async def comfy_proxy(request):
+    ctx = request.app["ctx"]
+    tail = request.match_info["tail"]
+    target = ctx.args.comfy_url.rstrip("/") + "/" + tail + (("?" + request.query_string) if request.query_string else "")
+    session: ClientSession = request.app["proxy_session"]
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        ws_client = web.WebSocketResponse(heartbeat=25)
+        await ws_client.prepare(request)
+        async with session.ws_connect(target.replace("http", "ws", 1), heartbeat=25,
+                                      origin=ctx.args.comfy_url.rstrip("/")) as ws_up:
+            async def up():
+                async for m in ws_client:
+                    if m.type == WSMsgType.TEXT:
+                        await ws_up.send_str(m.data)
+                    elif m.type == WSMsgType.BINARY:
+                        await ws_up.send_bytes(m.data)
+
+            async def down():
+                async for m in ws_up:
+                    if m.type == WSMsgType.TEXT:
+                        await ws_client.send_str(m.data)
+                    elif m.type == WSMsgType.BINARY:
+                        await ws_client.send_bytes(m.data)
+
+            done, pending = await asyncio.wait([asyncio.create_task(up()), asyncio.create_task(down())],
+                                               return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+        return ws_client
+    headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
+    if "Origin" in headers:
+        headers["Origin"] = ctx.args.comfy_url.rstrip("/")
+    headers.pop("Referer", None)
+    data = await request.read() if request.can_read_body else None
+    try:
+        upstream = await session.request(request.method, target, headers=headers, data=data, allow_redirects=False)
+    except (ClientConnectorError, asyncio.TimeoutError):
+        return J({"error": "ComfyUI ยังไม่พร้อม (กำลังเปิด หรือหยุดทำงาน)"}, 502)
+    async with upstream as r:
+        resp = web.StreamResponse(status=r.status, headers={k: v for k, v in r.headers.items() if k.lower() not in HOP})
+        if "Location" in resp.headers and resp.headers["Location"].startswith("/"):
+            resp.headers["Location"] = "/comfy" + resp.headers["Location"]
+        await resp.prepare(request)
+        async for chunk in r.content.iter_chunked(64 * 1024):
+            await resp.write(chunk)
+        await resp.write_eof()
+        return resp
+
+
+# ======================================================================= app
+async def on_startup(app):
+    ctx: Ctx = app["ctx"]
+    ctx.monitor.start()
+    ctx.cu.start()
+    await ctx.comfy.start()
+    ctx.jobs = JobManager(ctx)
+    app["worker"] = asyncio.create_task(ctx.jobs.worker())
+    if ctx.gemini.enabled:
+        app["gemini_health"] = asyncio.create_task(asyncio.to_thread(ctx.gemini.health, 0))
+    app["proxy_session"] = ClientSession(timeout=ClientTimeout(total=None, sock_connect=10), auto_decompress=False)
+    ctx.log_studio(f"RMB Image Studio {UI_VERSION} · GPU {ctx.gpu} · WORK_DIR {ctx.work_dir}")
+    errs = regmod.validate(ctx.registry(), os.path.join(ctx.repo_dir, "workflows"))
+    for e in errs:
+        ctx.log_studio(f"warn registry: {e}")
+
+
+async def on_cleanup(app):
+    app["ctx"].cu.stop()
+    app["worker"].cancel()
+    await app["proxy_session"].close()
+    await app["ctx"].comfy.close()
+
+
+def make_app(args) -> web.Application:
+    app = web.Application(client_max_size=64 * 1024**2)
+    app["ctx"] = Ctx(args)
+    app.add_routes(routes)
+    app.router.add_static("/static/", STATIC)
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    return app
+
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--work-dir", default=os.environ.get("RMB_WORK_DIR", DEFAULT_WORK_DIR))
+    ap.add_argument("--repo-dir", default=REPO)
+    ap.add_argument("--comfy-url", default="http://127.0.0.1:8188")
+    ap.add_argument("--input-dir", default=None, help="input ของ ComfyUI (ค่าเริ่มต้น WORK_DIR/inputs)")
+    ap.add_argument("--output-dir", default=None, help="output ของ ComfyUI (ค่าเริ่มต้น WORK_DIR/outputs)")
+    ap.add_argument("--local-models-dir", default="/content/ComfyUI/models")
+    ap.add_argument("--comfy-log", default="/content/comfyui.log")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=7870)
+    args = ap.parse_args(argv)
+    args.input_dir = args.input_dir or os.path.join(args.work_dir, "inputs")
+    args.output_dir = args.output_dir or os.path.join(args.work_dir, "outputs")
+    for d in (args.work_dir, args.input_dir, args.output_dir, os.path.join(args.work_dir, "workflows")):
+        os.makedirs(d, exist_ok=True)
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    notify.send("start", "RMB Image Studio", "เปิดแล้ว")
+    print(f"RMB Image Studio: http://{args.host}:{args.port}  (ComfyUI {args.comfy_url}, WORK_DIR {args.work_dir})",
+          flush=True)
+    web.run_app(make_app(args), host=args.host, port=args.port, print=None, access_log=None)
+
+
+if __name__ == "__main__":
+    main()
