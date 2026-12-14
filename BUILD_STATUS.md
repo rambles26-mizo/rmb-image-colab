@@ -12,9 +12,10 @@
 | 4 | Server, คิวงาน, chain, bridge ไป Video Studio, CU ledger ร่วม | `studio/*.py` | ✅ |
 | 5 | Web UI Dark Neon Punk TH/EN | `studio/static/*` | ✅ |
 | 6 | Notebook ขั้นที่ 0–7 | `rmb_image_studio.ipynb` | ✅ |
-| 7 | Tests | `tests/*` | ✅ 17 passed |
+| 7 | Tests | `tests/*` | ✅ 18 passed |
+| 8 | ตรวจเทียบ model card ของ HF (โฟลเดอร์, Magic Prompt, bf16, สัญญาอนุญาต) | `README.md`, registry, notebook, UI | ✅ |
 
 ## ผลทดสอบ (CPU, ComfyUI จำลอง)
-- `python -m pytest tests` → 17 passed
+- `python -m pytest tests` → 18 passed
 - Playwright: หน้า Studio / Dashboard / Monitor บนเดสก์ท็อปและมือถือ ไม่มี JS error, ทดสอบ Generate, อัปโหลด, Precise Edit, Before/After, Diff, ส่งเข้า Video Studio
 - ยังไม่ได้ทดสอบ: GPU L4 จริง, การโหลดจาก Hugging Face จริง, ComfyUI จริง (เครื่องทดสอบติดตั้ง torch ไม่ได้ จึงตรวจชื่อ input ของโหนดแบบ static จาก source ของ ComfyUI)

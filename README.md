@@ -5,7 +5,8 @@
 สตูดิโอภาพนิ่งบน Google Colab ใช้ **Ideogram 4.6 dev (INT8)** ผ่าน **ComfyUI API (v0.48.0 ขึ้นไป)** หน้าเว็บธีม **Dark Neon Punk** ภาษาไทย/อังกฤษ โปรเจกต์พี่น้องของ [rmb-video-colab](https://github.com/rambles26-mizo/rmb-video-colab) ใช้โฟลเดอร์โมเดลและ Compute Units ledger ร่วมกัน
 
 > แนะนำ **GPU L4 + High-RAM** (A100 ได้) T4 ใช้ได้แบบจำกัด (1 MP, ภาพรวม 2 ภาพ, Magic Prompt ปิดเป็นค่าเริ่มต้น)
-> Ideogram 4.6 dev ใช้สัญญาอนุญาต **ไม่ใช่เชิงพาณิชย์** (`ideogram-4-6-non-commercial`)
+> **สัญญาอนุญาต:** น้ำหนักโมเดลอยู่ภายใต้ [Ideogram 4.6 Non-Commercial](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL) ใช้ได้แบบไม่ใช่เชิงพาณิชย์ และใช้เชิงพาณิชย์ได้ถ้ารายได้รวมต่อปี (รวมบริษัทในเครือ) ต่ำกว่า US$1M การเปิดให้คนอื่นใช้โมเดลเป็น API หรือบริการโฮสต์ไม่ครอบคลุม (ต้องทำสัญญาแยกกับ Ideogram) สัญญายังกำหนดสิ่งที่ทำได้กับภาพที่สร้างด้วย อ่านก่อนนำไปใช้งาน
+> ด้วยเหตุนี้ **อย่าแชร์ลิงก์ Studio ให้คนอื่นใช้** ลิงก์นี้มีไว้ใช้เองคนเดียว
 
 ## สองโหมด
 | โหมด | ทำอะไร |
@@ -13,7 +14,7 @@
 | **Generate (T2I)** | ข้อความเป็นภาพ 12 สเต็ป ไม่มี CFG (Ideogram 4 Scheduler mu 1.25 / std 2.25 / alpha 0.25) เลือกสัดส่วน 8 แบบ และ 1 / 2 / 4 MP, batch 1–4 (A/B) |
 | **Precise Edit** | image 1 = ภาพที่จะแก้ + ภาพอ้างอิง image 2–5 (Set Reference Multi Latent, งบ 20,480 token) แล้ว **Snapback** คืนพิกเซลที่ไม่ได้แก้จากต้นฉบับ แก้ต่อทีละบรรทัดแบบ chain ได้ |
 
-**Magic Prompt**: Qwen3-VL 8B + LoRA เขียน prompt ใหม่เป็น JSON caption ที่โมเดลถูกเทรนมา กด "ดู caption ก่อน" เพื่อแก้แล้วเรนเดอร์ด้วยข้อความนั้นตรง ๆ
+**Magic Prompt**: LoRA ต่อกับ text encoder `qwen3vl_8b` ผ่าน Load LoRA แล้วโหนด Ideogram 4.6 Magic Prompt ขยาย prompt สั้นเป็น JSON caption (โหมด Edit ส่งภาพอ้างอิงเข้าโหนดนี้ด้วย) caption ที่ได้ถูก encode ด้วย `qwen3vl_8b` **ตัวที่ไม่มี LoRA** ตามที่ model card กำหนด กด "ดู caption ก่อน" เพื่อแก้แล้วเรนเดอร์ด้วยข้อความนั้นตรง ๆ
 
 ## เริ่มใช้งาน
 1. เปิด https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy แล้วกด **Agree** (gated repo)

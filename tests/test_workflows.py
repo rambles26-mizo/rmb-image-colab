@@ -106,6 +106,9 @@ def test_edit_five_images():
     mp = one(pr, "Ideogram46MagicPrompt")["inputs"]
     rml = one(pr, "ReferenceMultiLatent")["inputs"]
     assert rml["resolution"] == "keep resolution"
+    # model card: Magic Prompt ใช้ clip + LoRA แต่ caption ต้อง encode ด้วย qwen3vl_8b ที่ไม่มี LoRA
+    assert pr[mp["clip"][0]]["class_type"] == "LoraLoader"
+    assert pr[one(pr, "CLIPTextEncode")["inputs"]["clip"][0]]["class_type"] == "CLIPLoader"
     assert sorted(k for k in mp if k.startswith("images.")) == [f"images.image{i}" for i in range(1, 6)]
     assert sorted(k for k in rml if k.startswith("images.")) == [f"images.image{i}" for i in range(0, 5)]
 

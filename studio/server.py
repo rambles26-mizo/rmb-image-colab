@@ -250,7 +250,7 @@ def ui_state(ctx: Ctx) -> dict:
     for k in (reg.get("presets") or {}):
         p = ctx.preset(k)
         presets[k] = {kk: p.get(kk) for kk in ("label", "mode", "capabilities", "resolution", "sampling", "magic_prompt",
-                                               "license_note", "prompt_style", "hw", "family")}
+                                               "license_note", "license_url", "prompt_style", "hw", "family")}
     return {"version": UI_VERSION, "git": ctx.git, "gpu": ctx.gpu, "presets": presets,
             "chips": reg.get("prompt_chips") or [], "edit_chips": reg.get("edit_chips") or [],
             "guard": reg.get("guard") or {}, "timing": ctx.stats.timing(), "models": ctx.models(),

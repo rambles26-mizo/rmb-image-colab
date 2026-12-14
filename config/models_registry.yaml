@@ -44,6 +44,7 @@ sources:
     gated: true
     license: ideogram-4-6-non-commercial
     terms_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy
+    license_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL
 
 # ---------------------------------------------------------------------
 #  files: folder = โฟลเดอร์ย่อยใน models/   path = path ใน repo ของ source
@@ -124,7 +125,10 @@ presets:
     magic_workflow: ideogram46_magic_prompt.json
     bundles: [ideogram46_int8]
     models: {unet: ideo46_dit_int8, clip: qwen3vl_8b_int8, vae: flux2_vae, magic_lora: ideo46_magic_lora}
-    license_note: {th: "Ideogram 4.6 dev ใช้สัญญาอนุญาตแบบไม่ใช่เชิงพาณิชย์", en: "Ideogram 4.6 dev is licensed for non-commercial use"}
+    license_note:
+      th: "สัญญาอนุญาต Ideogram 4.6 Non-Commercial: ใช้ได้แบบไม่ใช่เชิงพาณิชย์ หรือเชิงพาณิชย์ถ้ารายได้ต่อปีต่ำกว่า US$1M ห้ามเปิดให้คนอื่นใช้เป็นบริการ"
+      en: "Ideogram 4.6 Non-Commercial license: non-commercial use, or commercial use under US$1M annual revenue. Not for offering as a service to others"
+    license_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL
     magic_prompt: {default: false, lora_strength: 1.0, max_length: 8192, temperature: 0.7, top_k: 20, top_p: 0.8}
     sampling: {steps: 12, sampler: euler, mu: 1.25, std: 2.25, alpha: 0.25}
     resolution:

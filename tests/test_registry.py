@@ -48,6 +48,14 @@ def test_presets_resolve_and_tags_exist():
             assert p["sampling"]["steps"] == 12
 
 
+def test_license_notice():
+    lic = "model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL"
+    assert REG["sources"]["ideogram_comfy"]["license_url"].endswith(lic)
+    for key in REG["presets"]:
+        p = regmod.preset(REG, key)
+        assert p["license_url"].endswith(lic) and "US$1M" in p["license_note"]["en"]
+
+
 def test_edit_inherits_and_t4_limits():
     e = regmod.preset(REG, "ideogram46_edit", "T4")
     assert e["models"] == regmod.preset(REG, "ideogram46_t2i")["models"]

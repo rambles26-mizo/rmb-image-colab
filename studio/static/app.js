@@ -84,7 +84,8 @@
     badge.textContent = ready ? "Ready" : "Missing " + ((S.app.models.presets[sel.value] || {}).missing || []).length;
     badge.className = "badge " + (ready ? "ok" : "bad");
     badge.title = ready ? "" : ((S.app.models.presets[sel.value] || {}).missing || []).join("\n");
-    $("license-note").textContent = lab(p.license_note) + (S.app.gpu === "T4" ? " · " + t("t4") : "");
+    $("license-note").innerHTML = esc(lab(p.license_note)) + (p.license_url ? ` <a href="${esc(p.license_url)}" target="_blank" rel="noopener">LICENSE ↗</a>` : "") +
+      (S.app.gpu === "T4" ? " · " + esc(t("t4")) : "");
     // aspect + megapixels
     const res = p.resolution || {};
     const asp = $("aspect"); const keepA = store.get("rmbi.aspect", res.default_aspect);
