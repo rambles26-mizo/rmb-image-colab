@@ -9,6 +9,7 @@ The image URL is short-lived, so the bytes are downloaded right away.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
@@ -94,10 +95,15 @@ def image_ext(data: bytes) -> str:
 
 
 class Ideogram:
-    def __init__(self, api_key: str | None = None, base: str | None = None, timeout: float = 300):
+    TRANSIENT = ("RATE_LIMIT", "TIMEOUT", "NETWORK", "SERVER")
+
+    def __init__(self, api_key: str | None = None, base: str | None = None, timeout: float = 300,
+                 retries: int = 2, retry_delay: float = 3.0):
         self.api_key = api_key if api_key is not None else os.environ.get("IDEOGRAM_API_KEY", "")
         self.base = (base or API_BASE).rstrip("/")
         self.timeout = timeout
+        self.retries = retries            # ลองใหม่เฉพาะปัญหาชั่วคราว (429 / 5xx / timeout / เน็ตหลุด)
+        self.retry_delay = retry_delay    # รอ 3, 6 วินาที (คูณตามรอบ)
         self.calls = 0
 
     @property
@@ -106,7 +112,29 @@ class Ideogram:
 
     async def generate(self, prompt: str, *, size: str = "auto", magic_prompt: str = "auto", seed: int | None = None,
                        quality: str = "high", images: list[tuple[str, bytes]] | None = None) -> dict:
-        """Returns {"bytes", "ext", "seed", "url", "resolution"}. images = [(filename, bytes), ...] switches to edit."""
+        """Returns {"bytes", "ext", "seed", "url", "resolution"}. images = [(filename, bytes), ...] switches to edit.
+        ปัญหาชั่วคราว (RATE_LIMIT / SERVER / TIMEOUT / NETWORK) ลองใหม่ได้ self.retries ครั้ง ส่วน AUTH / QUOTA / REJECTED ไม่ลองซ้ำ"""
+        for i in range(self.retries + 1):
+            try:
+                return await self._generate_once(prompt, size=size, magic_prompt=magic_prompt, seed=seed,
+                                                 quality=quality, images=images)
+            except IdeogramError as e:
+                if e.code not in self.TRANSIENT or i == self.retries:
+                    raise
+                await asyncio.sleep(self.retry_delay * (i + 1))
+        raise IdeogramError("API_ERROR", "unreachable")  # pragma: no cover
+
+    async def _generate_once(self, prompt: str, *, size: str, magic_prompt: str, seed: int | None,
+                             quality: str, images: list[tuple[str, bytes]] | None) -> dict:
+        try:
+            return await self._request(prompt, size=size, magic_prompt=magic_prompt, seed=seed, quality=quality, images=images)
+        except asyncio.TimeoutError:
+            raise IdeogramError("TIMEOUT", f"Ideogram ไม่ตอบภายใน {self.timeout:.0f} วินาที") from None
+        except aiohttp.ClientError as e:
+            raise IdeogramError("NETWORK", f"เชื่อมต่อ Ideogram ไม่ได้: {type(e).__name__}: {e}"[:300]) from None
+
+    async def _request(self, prompt: str, *, size: str, magic_prompt: str, seed: int | None,
+                       quality: str, images: list[tuple[str, bytes]] | None) -> dict:
         if not self.enabled:
             raise IdeogramError("CONFIG", "ยังไม่ได้ตั้ง IDEOGRAM_API_KEY ใน Colab Secrets")
         if magic_prompt not in ("auto", "on", "off"):
@@ -132,7 +160,8 @@ class Ideogram:
             async with req as r:
                 text = await r.text()
                 if r.status >= 400:
-                    code = {401: "AUTH", 402: "QUOTA", 422: "REJECTED", 429: "RATE_LIMIT"}.get(r.status, "API_ERROR")
+                    code = {401: "AUTH", 402: "QUOTA", 422: "REJECTED", 429: "RATE_LIMIT"}.get(
+                        r.status, "SERVER" if r.status >= 500 else "API_ERROR")
                     raise IdeogramError(code, f"Ideogram HTTP {r.status}: {text[:300]}", r.status)
                 try:
                     body = await r.json(content_type=None)

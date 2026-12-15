@@ -245,6 +245,20 @@ class ImageWorker:
                 await self._sleep(0.5 * (i + 1))
         return {}
 
+    def _keep_previous(self, pid: str, box: str, rid: str, prev_attempt: int) -> str | None:
+        """ก่อนเขียนทับภาพอ้างอิงเดิม คัดลอกเก็บไว้ที่ 03_References/<Box>/_history/{rid}_v{N}{ext}
+        (เจนใหม่แล้วไม่ชอบ ยังหยิบภาพเก่ากลับมาได้ ไม่หายเหมือนเดิม)"""
+        for ext in EXTS:
+            cur = os.path.join(self.pdir(pid), f"03_References/{box}/{rid}{ext}")
+            if os.path.exists(cur):
+                with open(cur, "rb") as fh:
+                    data = fh.read()
+                hist = os.path.join(self.pdir(pid), f"03_References/{box}/_history/{rid}_v{max(0, prev_attempt)}{ext}")
+                if not os.path.exists(hist):
+                    write_atomic(hist, data)
+                return hist
+        return None
+
     async def gen_ref(self, job, pid, rid, sbr: dict, aspect, new_seed) -> bool | None:
         m = (await self._b("get_manifest", {"project_id": pid}))["data"]
         r = next((x for x in m.get("references") or [] if x["ref_id"] == rid), None)
@@ -279,6 +293,7 @@ class ImageWorker:
                 out = await self.ideogram.generate(prompt, size=size, magic_prompt=magic_for(box), seed=seed)
             rel = f"03_References/{box}/{rid}{out['ext']}"
             dst = os.path.join(self.pdir(pid), rel)
+            await asyncio.to_thread(self._keep_previous, pid, box, rid, attempt - 1)
             await asyncio.to_thread(write_atomic, dst, out["bytes"])
             for ext in EXTS:                               # one file per ref_id: drop an older copy with another extension
                 other = os.path.join(self.pdir(pid), f"03_References/{box}/{rid}{ext}")

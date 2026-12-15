@@ -51,6 +51,8 @@ class FakeIdeogram:
     def __init__(self):
         self.reqs: list[dict] = []
         self.fail_next = None
+        self.fail_left = 1
+        self.hits = 0
         self.base = ""
 
     def app(self):
@@ -62,8 +64,12 @@ class FakeIdeogram:
     async def gen(self, r):
         if r.headers.get("Api-Key") != KEY:
             return web.json_response({"error": "bad key"}, status=401)
+        self.hits += 1
         if self.fail_next:
-            st, self.fail_next = self.fail_next, None
+            st = self.fail_next
+            self.fail_left -= 1
+            if self.fail_left <= 0:
+                self.fail_next, self.fail_left = None, 1
             return web.json_response({"error": "boom"}, status=st)
         if r.content_type.startswith("multipart/"):
             body, images = {}, []
@@ -170,7 +176,7 @@ async def test_all(tmp):
     drive = os.path.join(tmp, "RMB_AutoFlow")
     pid, pdir, m = project(drive)
     fb = FakeBroker(m)
-    ide = Ideogram(KEY, base=fi.base)
+    ide = Ideogram(KEY, base=fi.base, retry_delay=0)
 
     async def fast(s):
         await asyncio.sleep(min(s, 0.02))
@@ -272,16 +278,28 @@ async def test_all(tmp):
                and "make the raincoat green" in req["prompt"] and c["status"] == "ready" and c["attempts"] == 2,
                "regen พร้อมข้อความ → Edit จากภาพที่อนุมัติแล้ว (ส่งภาพเดิมเข้า Ideogram 4.6)")
             ok(w.stats["refs_edited"] == 1, "rev ชน (CONFLICT) → อ่าน manifest ใหม่แล้ว patch ซ้ำได้")
+            hist = os.path.join(drive, "Projects", pid, "03_References", "Character", "_history", "char_mali_v1.png")
+            ok(os.path.exists(hist) and open(hist, "rb").read() == PNG,
+               "เจนใหม่ไม่ทับภาพเดิมทิ้ง: เก็บรุ่นก่อนไว้ที่ 03_References/Character/_history/char_mali_v1.png")
+
+            # Ideogram 429 / 5xx ชั่วคราว → ลองใหม่อัตโนมัติ (AUTH / QUOTA ไม่ลองซ้ำ)
+            fb.ref("loc_soi").update(status="queued")
+            fi.fail_next, fi.fail_left = 429, 1
+            h0 = fi.hits
+            fb.jobs.append(job("J2b", pid, ["loc_soi"]))
+            await w.tick()
+            ok(fb.ref("loc_soi")["status"] == "ready" and fi.hits - h0 == 2,
+               "Ideogram 429 (rate limit) ชั่วคราว → รอแล้วลองใหม่สำเร็จ ไม่ทำให้งานล้ม")
 
             # failure → missing + job error
             fb.ref("obj_umbrella").update(status="queued")
-            fi.fail_next = 500
+            fi.fail_next, fi.fail_left = 500, 3
             fb.jobs.append(job("J3", pid, ["obj_umbrella"]))
             await w.tick()
             o = fb.ref("obj_umbrella")
             jd = fb.actions("job_done")[-1][1]
             ok(o["status"] == "missing" and o["attempts"] == 2 and jd["error"]["code"] == "API_ERROR",
-               "Ideogram ล้ม → คืน missing (attempts +1) และ job_done แจ้ง error")
+               "Ideogram ล้ม 3 รอบติด (5xx) → คืน missing (attempts +1) และ job_done แจ้ง error (ไม่ค้างที่ generating)")
 
             # manual busy → no claim
             ctx.busy = 1

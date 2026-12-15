@@ -79,7 +79,8 @@ def J(data, status=200):
 
 def err(e: Exception, status=400):
     code = getattr(e, "code", "ERROR")
-    st = {"CONFIG": 503, "AUTH": 401, "QUOTA": 402, "RATE_LIMIT": 429, "UNSAFE": 422, "REJECTED": 422}.get(code, status)
+    st = {"CONFIG": 503, "AUTH": 401, "QUOTA": 402, "RATE_LIMIT": 429, "UNSAFE": 422, "REJECTED": 422,
+          "SERVER": 502, "TIMEOUT": 504, "NETWORK": 502}.get(code, status)
     return J({"error": str(getattr(e, "message", e)), "code": code}, st)
 
 
