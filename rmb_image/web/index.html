@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RMB Image Studio</title>
+<style>
+  :root { color-scheme: dark; --bg:#0e1116; --card:#171b22; --line:#2a303b; --text:#e7eaf0; --dim:#8b93a3; --acc:#7cc4ff; --ok:#4ade80; --bad:#f87171; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, "Noto Sans Thai", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; flex:1; }
+  .pill { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border:1px solid var(--line); border-radius:999px;
+          background:var(--card); color:var(--text); cursor:pointer; font:inherit; }
+  .led { width:9px; height:9px; border-radius:50%; background:var(--dim); }
+  .led.on { background:var(--ok); } .led.bad { background:var(--bad); }
+  main { display:grid; grid-template-columns: minmax(300px, 420px) 1fr; gap:20px; padding:20px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  h2 { font-size:14px; margin:0 0 12px; color:var(--dim); font-weight:600; }
+  label { display:block; margin:10px 0 4px; color:var(--dim); font-size:12px; }
+  textarea, input, select { width:100%; background:#0b0e13; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
+  textarea { min-height:110px; resize:vertical; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  button.go { margin-top:14px; width:100%; padding:10px; border:0; border-radius:8px; background:var(--acc); color:#06121f; font-weight:700; cursor:pointer; }
+  button.go:disabled { opacity:.5; cursor:wait; }
+  .tabs { display:flex; gap:6px; margin-bottom:8px; }
+  .tabs button { flex:1; padding:6px; border:1px solid var(--line); background:transparent; color:var(--dim); border-radius:8px; cursor:pointer; }
+  .tabs button.on { color:var(--text); border-color:var(--acc); }
+  .hint { color:var(--dim); font-size:12px; margin-top:6px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:12px; }
+  .tile { border:1px solid var(--line); border-radius:10px; overflow:hidden; background:#0b0e13; }
+  .tile img { width:100%; display:block; aspect-ratio:16/9; object-fit:contain; background:#222; }
+  .tile div { padding:6px 8px; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:6px; }
+  .tile button { background:none; border:0; color:var(--acc); cursor:pointer; padding:0; font:inherit; }
+  #msg { min-height:20px; margin-top:8px; font-size:13px; } #msg.bad { color:var(--bad); }
+  #afLog { white-space:pre-wrap; font:12px ui-monospace, monospace; color:var(--dim); max-height:160px; overflow:auto; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎨 RMB Image Studio · Ideogram 4.6</h1>
+  <span id="keyState" class="hint"></span>
+  <button id="afPill" class="pill" type="button" title="AutoFlow: เจนภาพอ้างอิงที่ขาดให้โปรเจกต์อัตโนมัติ"><span id="afLed" class="led"></span><span id="afText">AutoFlow ปิด</span></button>
+</header>
+<main>
+  <section>
+    <div class="tabs"><button type="button" data-tab="gen" class="on">เจนใหม่</button><button type="button" data-tab="edit">แก้จากภาพ (Edit)</button></div>
+    <form id="form">
+      <label for="box">ชนิดภาพ</label>
+      <select id="box">
+        <option value="Character">Character Sheet (ตัวเต็ม + หน้าใกล้ · พื้นเทา · Magic Prompt ปิด)</option>
+        <option value="Object">Object (วัตถุชิ้นเดียว · พื้นเทา)</option>
+        <option value="Location">Location (ฉากเปล่าตามสัดส่วน)</option>
+        <option value="Free">อิสระ (ส่ง prompt ตามที่พิมพ์)</option>
+      </select>
+      <label for="prompt">คำบรรยาย (อังกฤษ)</label>
+      <textarea id="prompt" placeholder="A Thai woman in her 20s, short black bob, yellow raincoat, red umbrella"></textarea>
+      <div id="editSrc" hidden>
+        <label for="image">ภาพต้นทาง (หรือกด "แก้" ที่ภาพด้านขวา)</label>
+        <input id="image" type="file" accept="image/png,image/jpeg,image/webp">
+        <div class="hint" id="srcName"></div>
+      </div>
+      <div class="row">
+        <div><label for="aspect">สัดส่วน</label><select id="aspect"><option>16:9</option><option>9:16</option><option>1:1</option></select></div>
+        <div><label for="magic">Magic Prompt</label><select id="magic"><option value="">อัตโนมัติตามชนิด</option><option value="off">off</option><option value="auto">auto</option><option value="on">on</option></select></div>
+        <div><label for="seed">Seed</label><input id="seed" inputmode="numeric" placeholder="สุ่ม"></div>
+      </div>
+      <button class="go" id="go" type="submit">เจนภาพ</button>
+      <div id="msg" role="status"></div>
+    </form>
+    <div class="hint">ไฟล์เก็บที่ Drive <span id="outDir"></span></div>
+    <div id="afLog" aria-live="polite"></div>
+  </section>
+  <section>
+    <h2>ผลลัพธ์</h2>
+    <div class="grid" id="grid"></div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  let tab = "gen", source = null;
+  const api = async (url, opt = {}) => {
+    const r = await fetch(url, opt);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  function setTab(t) {
+    tab = t;
+    document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === t));
+    $("#editSrc").hidden = t !== "edit";
+    $("#go").textContent = t === "edit" ? "แก้ภาพ" : "เจนภาพ";
+  }
+  document.querySelector(".tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) setTab(b.dataset.tab); });
+  async function loadOutputs() {
+    const j = await api("api/outputs");
+    $("#grid").innerHTML = j.files.map((f) => `<div class="tile"><a href="${esc(f.url)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(f.url)}" alt="${esc(f.meta.prompt || f.name)}"></a>
+      <div><span title="${esc(f.meta.prompt || "")}">${esc((f.meta.box || "") + " · " + (f.meta.seed ?? ""))}</span><button type="button" data-src="${esc(f.name)}">แก้</button></div></div>`).join("")
+      || `<div class="hint">ยังไม่มีภาพ</div>`;
+  }
+  $("#grid").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-src]"); if (!b) return;
+    source = b.dataset.src; setTab("edit"); $("#srcName").textContent = "ภาพต้นทาง: " + source; $("#prompt").focus();
+  });
+  $("#image").addEventListener("change", () => { source = null; $("#srcName").textContent = ""; });
+  $("#form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("#msg"); msg.className = ""; msg.textContent = "กำลังส่งไป Ideogram 4.6 ...";
+    $("#go").disabled = true;
+    try {
+      const seed = $("#seed").value.trim();
+      if (tab === "gen") {
+        await api("api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+          prompt: $("#prompt").value, box: $("#box").value, aspect: $("#aspect").value,
+          magic_prompt: $("#magic").value || null, seed: seed ? Number(seed) : null }) });
+      } else {
+        const fd = new FormData();
+        fd.append("prompt", $("#prompt").value); fd.append("box", $("#box").value);
+        if ($("#magic").value) fd.append("magic_prompt", $("#magic").value);
+        if (seed) fd.append("seed", seed);
+        if ($("#image").files[0]) fd.append("image", $("#image").files[0]); else if (source) fd.append("source", source);
+        await api("api/edit", { method: "POST", body: fd });
+      }
+      msg.textContent = "✅ เสร็จแล้ว"; await loadOutputs();
+    } catch (ex) { msg.className = "bad"; msg.textContent = ex.message; }
+    $("#go").disabled = false;
+  });
+  async function poll() {
+    try {
+      const s = await api("api/state");
+      $("#keyState").textContent = s.ideogram ? "" : "⚠️ ยังไม่ได้ตั้ง IDEOGRAM_API_KEY";
+      $("#outDir").textContent = s.out_dir;
+      const a = s.autoflow;
+      $("#afLed").className = "led" + (a.enabled ? (a.state === "not_configured" ? " bad" : " on") : "");
+      $("#afText").textContent = a.enabled ? `AutoFlow ${a.state}${a.current.ref_id ? " · " + a.current.ref_id : ""}` : "AutoFlow ปิด";
+      $("#afLog").textContent = (a.log || []).slice(-8).join("\n");
+    } catch (_) { /* server restarting */ }
+  }
+  $("#afPill").addEventListener("click", async () => {
+    const s = await api("api/autoflow");
+    try { await api("api/autoflow", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !s.enabled }) }); }
+    catch (ex) { $("#msg").className = "bad"; $("#msg").textContent = ex.message; }
+    poll();
+  });
+  poll(); loadOutputs(); setInterval(poll, 5000);
+})();
+</script>
+</body>
+</html>

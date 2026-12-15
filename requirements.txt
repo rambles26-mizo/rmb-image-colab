@@ -1,0 +1,2 @@
+# RMB Image Studio (cell 2 of the notebook installs these)
+aiohttp>=3.9
