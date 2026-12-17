@@ -24,6 +24,7 @@ class ComfyClient:
         self.queue = {"running": 0, "pending": 0, "checked_at": 0}
         self.waiters: dict[str, asyncio.Future] = {}
         self.titles: dict[str, dict] = {}          # prompt_id -> {node_id: title}
+        self.classes: dict[str, dict] = {}         # prompt_id -> {node_id: class_type} (บอกขั้นตอนในแถบ Progress)
         self.listeners: dict[str, object] = {}     # prompt_id -> callback(event)
         self.render = self._empty_render()
         self._step_times: list[float] = []
@@ -82,6 +83,7 @@ class ComfyClient:
         res = await self.post("/prompt", {"prompt": prompt, "client_id": self.client_id})
         pid = res["prompt_id"]
         self.titles[pid] = {k: v.get("_meta", {}).get("title") or v["class_type"] for k, v in prompt.items()}
+        self.classes[pid] = {k: v["class_type"] for k, v in prompt.items()}
         self.waiters[pid] = asyncio.get_running_loop().create_future()
         return pid
 
@@ -125,6 +127,7 @@ class ComfyClient:
         finally:
             self.waiters.pop(pid, None)
             self.titles.pop(pid, None)
+            self.classes.pop(pid, None)
             self.listeners.pop(pid, None)
 
     async def _queue_state(self, pid: str):
@@ -136,12 +139,13 @@ class ComfyClient:
         items = (q.get("queue_running") or []) + (q.get("queue_pending") or [])
         return any(len(it) > 1 and it[1] == pid for it in items)
 
-    async def free(self):
-        """ล้างโมเดลออกจาก VRAM/RAM (เรียกระหว่างเปลี่ยนจากโมเดลหลักไปอัพสเกล)"""
+    async def free(self) -> bool:
+        """ล้างโมเดลออกจาก VRAM/RAM (เรียกระหว่างเปลี่ยนจากโมเดลหลักไปอัพสเกล) คืน True ถ้า ComfyUI รับคำสั่ง"""
         try:
             await self.post("/free", {"unload_models": True, "free_memory": True}, timeout=30)
+            return True
         except Exception:
-            pass
+            return False
 
     async def _history(self, pid: str):
         try:
@@ -237,7 +241,8 @@ class ComfyClient:
                 r.update(prompt_id=pid or r["prompt_id"], node=node, step=0, steps=0,
                          node_title=self.titles.get(pid or r["prompt_id"], {}).get(str(node), str(node)))
                 self._step_times = []
-                self._notify(pid, {"type": "node", "title": r["node_title"]})
+                self._notify(pid or r["prompt_id"], {"type": "node", "title": r["node_title"],
+                                                     "class": self.classes.get(pid or r["prompt_id"], {}).get(str(node))})
         elif t == "progress":
             now = time.time()
             self._step_times.append(now)

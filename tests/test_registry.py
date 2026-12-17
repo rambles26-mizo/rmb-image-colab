@@ -29,6 +29,8 @@ def test_validate_clean():
 
 def test_files_match_hf_repo():
     for fk, f in REG["files"].items():
+        if f["source"] != "ideogram_comfy":
+            continue
         assert f["path"] in HF_FILES, f"{fk}: {f['path']} ไม่มีใน repo"
         assert f["path"].split("/")[0] == f["folder"], fk
         assert f["path"].endswith(f["file"]), fk
@@ -103,3 +105,31 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_upscaler_shared_with_video_studio():
+    ups = regmod.upscalers(REG)
+    assert "ultrasharp" in ups and "off" not in ups
+    u = ups["ultrasharp"]
+    f = REG["files"][u["models"]["upscale_model"]]
+    # ชื่อไฟล์/โฟลเดอร์ต้องตรงกับ rmb-video-colab เพื่อใช้ไฟล์เดียวกันบน Drive ไม่โหลดซ้ำ
+    assert (f["folder"], f["file"]) == ("upscale_models", "4x-UltraSharp.safetensors")
+    roots = [sp["path"] for sp in regmod.search_paths(REG)]
+    assert "/content/drive/MyDrive/ComfyUI/models" in roots
+    assert "/content/drive/MyDrive/ComfyUI/RMB_Video_Source/models" in roots
+    assert u["scale"] == 4 and set(u["factors"]) == {2, 4} and u["free_before"] is True
+    wf = wb.load_workflow(os.path.join(WF_DIR, u["workflow"]))
+    assert {"source", "upscale_model", "upscale", "scale", "save"} <= wb.tags(wf)
+
+
+def test_upscaler_found_in_video_folder(tmp_path):
+    video = tmp_path / "RMB_Video_Source" / "models"
+    (video / "upscale_models").mkdir(parents=True)
+    (video / "upscale_models" / "4x-UltraSharp.safetensors").write_bytes(b"x")
+    reg = regmod.merge(REG, {"storage": {"search_paths": [
+        {"key": "rmb_shared", "path": str(tmp_path / "models"), "writable": True},
+        {"key": "rmb_video", "path": str(video), "writable": False}]}})
+    assert regmod.find_file(reg, "ultrasharp_4x") == str(video / "upscale_models" / "4x-UltraSharp.safetensors")
+    import models as model_status
+    st = model_status.status(reg)
+    assert st["upscalers"]["ultrasharp"]["ready"]

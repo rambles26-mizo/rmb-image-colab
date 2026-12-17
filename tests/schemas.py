@@ -1,5 +1,5 @@
 """ชื่อ input ของโหนดที่ workflow ใช้ ตาม ComfyUI v0.48.0 (comfy_extras/nodes_ideogram4.py, nodes_edit_model.py,
-nodes_resolution.py, nodes_post_processing.py, nodes_logic.py ฯลฯ)
+nodes_resolution.py, nodes_post_processing.py, nodes_logic.py, nodes_upscale_model.py ฯลฯ)
 
 ใช้ตรวจ workflow แบบ static เพราะเครื่องทดสอบไม่มี GPU / torch ถ้าอัปเกรด ComfyUI แล้วชื่อ input เปลี่ยน ให้แก้ที่นี่
 คีย์ที่ลงท้าย ".*" = prefix ของ input แบบ dynamic (Autogrow / DynamicCombo) ซึ่ง API format เขียนเป็น "images.image1"
@@ -30,6 +30,9 @@ SCHEMAS = {
     "SamplerCustomAdvanced": {"required": {"noise", "guider", "sampler", "sigmas", "latent_image"}},
     "SaveImage": {"required": {"images", "filename_prefix"}},
     "UNETLoader": {"required": {"unet_name", "weight_dtype"}},
+    "UpscaleModelLoader": {"required": {"model_name"}},
+    "ImageUpscaleWithModel": {"required": {"upscale_model", "image"}},
+    "ImageScaleBy": {"required": {"image", "upscale_method", "scale_by"}},
     "VAEDecode": {"required": {"samples", "vae"}},
     "VAELoader": {"required": {"vae_name"}},
 }
@@ -37,6 +40,7 @@ SCHEMAS = {
 # ค่าที่ combo รับได้ (เฉพาะที่ workflow ตั้งเป็นค่าคงที่)
 COMBOS = {
     ("CLIPLoader", "type"): {"ideogram4"},
+    ("ImageScaleBy", "upscale_method"): {"nearest-exact", "bilinear", "area", "bicubic", "lanczos"},
     ("ReferenceMultiLatent", "resolution"): {"keep resolution", "resize"},
     ("ResolutionSelector", "aspect_ratio"): {"1:1 (Square)", "2:3 (Portrait Photo)", "3:2 (Photo)",
                                              "3:4 (Portrait Standard)", "4:3 (Standard)",
@@ -50,6 +54,7 @@ OUTPUTS = {
     "KSamplerSelect": 1, "RandomNoise": 1, "BasicGuider": 1, "Ideogram4Scheduler": 1, "SamplerCustomAdvanced": 2,
     "VAEDecode": 1, "SaveImage": 0, "ResolutionSelector": 2, "EmptyFlux2LatentImage": 1, "LoadImage": 2,
     "ResizeImageMaskNode": 1, "GetImageSize": 3, "ReferenceMultiLatent": 3, "Ideogram46Snapback": 1,
+    "UpscaleModelLoader": 1, "ImageUpscaleWithModel": 1, "ImageScaleBy": 1,
 }
 
 

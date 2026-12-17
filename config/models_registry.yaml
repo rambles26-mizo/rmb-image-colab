@@ -45,6 +45,11 @@ sources:
     license: ideogram-4-6-non-commercial
     terms_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy
     license_url: https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/blob/main/model_licenses/LICENSE-IDEOGRAM-4-6-NON-COMMERCIAL
+  # ไฟล์เดียวกับที่ rmb-video-colab ใช้ (RMB_Video_Source/models/upscale_models/) ถ้ามีอยู่แล้วจะไม่โหลดซ้ำ
+  ultrasharp:
+    repo: Kim2091/UltraSharp
+    gated: false
+    license: cc-by-nc-sa-4.0
 
 # ---------------------------------------------------------------------
 #  files: folder = โฟลเดอร์ย่อยใน models/   path = path ใน repo ของ source
@@ -94,6 +99,14 @@ files:
     source: ideogram_comfy
     path: text_encoders/qwen3vl_8b_bf16.safetensors
     size_gb: 17.5
+  # ใช้ร่วมกับ rmb-video-colab: ค้นใน MyDrive/ComfyUI/models ก่อน แล้ว RMB_Video_Source/models (search_paths ด้านบน)
+  ultrasharp_4x:
+    category: upscaler
+    folder: upscale_models
+    file: 4x-UltraSharp.safetensors
+    source: ultrasharp
+    path: 4x-UltraSharp.safetensors
+    size_gb: 0.07
 
 bundles:
   ideogram46_int8:
@@ -104,6 +117,10 @@ bundles:
     label: {th: "Ideogram 4.6 bf16 (A100 80GB เท่านั้น ~36 GB)", en: "Ideogram 4.6 bf16 (A100 80GB only, ~36 GB)"}
     category: ideogram
     files: [ideo46_dit_bf16, qwen3vl_8b_bf16]
+  upscale_ultrasharp:
+    label: {th: "4x-UltraSharp (Upscale ภาพ ~67 MB, ใช้ร่วมกับ Video Studio)", en: "4x-UltraSharp (image upscale, ~67 MB, shared with Video Studio)"}
+    category: upscaler
+    files: [ultrasharp_4x]
 
 # ---------------------------------------------------------------------
 #  presets: ตัวเลือกในหน้า Studio
@@ -163,9 +180,29 @@ presets:
     hardware:
       T4: {max_refs: 2, source_max_mp: 1.0}
 
+# ---------------------------------------------------------------------
+#  upscalers: ✨ Upscale Image สำหรับไฟล์ใน outputs/
+#    workflow     = ไฟล์ใน workflows/ (RMB:source → RMB:upscale_model → RMB:upscale → RMB:scale → RMB:save)
+#    scale        = กำลังขยายของโมเดลเอง (4x-UltraSharp = 4) · factors = ตัวเลือกในหน้าเว็บ (×2 ย่อผลด้วย lanczos)
+#    free_before  = เรียก /free ของ ComfyUI ก่อนรัน เมื่อ VRAM ที่ใช้อยู่เกิน free_before_gb (Ideogram + Qwen3-VL ค้าง ~20 GB บน L4)
+#    max_out_mp   = ขนาดผลลัพธ์สูงสุด (MP) กัน RAM/VRAM ล้น ถ้าเกิน ระบบลด factor ให้เอง
+#    ComfyUI ทำ tiled upscale เอง (tile 512, overlap 32 และลด tile ลงครึ่งหนึ่งอัตโนมัติเมื่อ VRAM ไม่พอ)
+# ---------------------------------------------------------------------
 upscalers:
   "off":
     label: {th: "ปิด", en: "Off"}
+  ultrasharp:
+    label: {th: "4x-UltraSharp (เร็ว คมชัด)", en: "4x-UltraSharp (fast, sharp)"}
+    tag: UltraSharp
+    workflow: upscale_image.json
+    bundles: [upscale_ultrasharp]
+    models: {upscale_model: ultrasharp_4x}
+    scale: 4
+    factors: [2, 4]
+    default_factor: 2
+    free_before: true
+    free_before_gb: 4
+    max_out_mp: 36
 
 chains: {}
 

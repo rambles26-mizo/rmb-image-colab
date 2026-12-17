@@ -59,8 +59,25 @@ class Gemini:
     def _generate(self, contents, *, temperature=0.6) -> str:
         from google.genai import types
         cfg = types.GenerateContentConfig(temperature=temperature)
-        resp = self._c().models.generate_content(model=self.model, contents=contents, config=cfg)
+        try:
+            resp = self._c().models.generate_content(model=self.model, contents=contents, config=cfg)
+        except Exception as e:  # noqa: BLE001
+            self.record(e)
+            raise
+        self.record(None)
         return (resp.text or "").strip()
+
+    def record(self, err: Exception | None) -> dict:
+        """ไฟ Gemini ตามผลการเรียกจริงครั้งล่าสุด: ok = เขียว, warn = ส้ม (โควตา/เครือข่ายชั่วคราว), bad = แดง (คีย์/สิทธิ์/รุ่นผิด)"""
+        if err is None:
+            res = {"state": "ok", "text": f"เรียกสำเร็จ · {self.model}", "via": "call"}
+        else:
+            msg = f"{type(err).__name__}: {str(err)[:160]}"
+            transient = re.search(r"\b(429|500|502|503|504)\b|quota|exhaust|timeout|timed out|unavailable|connection",
+                                  msg, re.I)
+            res = {"state": "warn" if transient else "bad", "text": msg, "via": "call"}
+        self._health = (time.time(), res)
+        return res
 
     def enhance(self, text: str, *, style: str, mode: str) -> str:
         """แปล/เรียบเรียงคำสั่งภาษาไทยเป็น prompt ภาษาอังกฤษตามสไตล์ของ preset"""

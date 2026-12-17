@@ -68,3 +68,11 @@ def thumbnail(path: str, max_px: int = 512) -> bytes:
     out = io.BytesIO()
     im.convert("RGB").save(out, format="JPEG", quality=82)
     return out.getvalue()
+
+
+def to_png(data: bytes) -> bytes:
+    im = Image.open(io.BytesIO(data))
+    im = ImageOps.exif_transpose(im)
+    out = io.BytesIO()
+    im.convert("RGB").save(out, format="PNG")
+    return out.getvalue()

@@ -22,7 +22,8 @@
     cmp: "single",
     view: null,                      // {file, meta} shown on the stage when no job
     outputs: [], inputs: [], favs: new Set(), filter: "all",
-    logs: [], logLevel: "all", logSrc: "all",
+    logs: [], logLevel: "all", logSrc: store.get("rmbi.logSrc", "all"), logFollow: true, logCleared: { all: 0, comfy: 0, studio: 0, job: 0 },
+    settings: {}, capOrig: null, capPrompt: null,
   };
   const t = (k, vars) => {
     let s = (I18N[S.lang] && I18N[S.lang][k]) || I18N.en[k] || k;
@@ -288,10 +289,10 @@
     try {
       const r = await api("/api/magic-preview", { json: body });
       let txt = r.caption; try { txt = JSON.stringify(JSON.parse(r.caption), null, 1); } catch (e) { /* keep raw */ }
-      $("caption").value = txt; $("caption-box").hidden = false; toast(t("captionReady"));
+      setCaption(txt, true); toast(t("captionReady"));
     } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
   });
-  $("caption-drop").addEventListener("click", () => { $("caption").value = ""; $("caption-box").hidden = true; });
+  $("caption-drop").addEventListener("click", () => { $("caption").value = ""; $("caption-box").hidden = true; S.capOrig = null; S.capPrompt = null; });
 
   // ------------------------------------------------------------------ AI enhance
   $("ai-enhance").addEventListener("click", async () => {
@@ -305,7 +306,11 @@
   async function generate() {
     const body = { preset: curKey(), prompt: $("prompt").value, magic: $("magic").checked, magic_seed: +$("magic-seed").value || 42,
       steps: +$("steps").value || 12, batch: S.batch, seed: +$("seed").value, seed_mode: $("seed-mode").value };
-    if (!$("caption-box").hidden && $("caption").value.trim()) body.caption = $("caption").value.trim();
+    if (!$("caption-box").hidden && $("caption").value.trim()) {
+      const ci = capInfo();
+      if (ci.bad && !confirm(t("capInvalidAsk") + "\n" + ci.msg)) { $("caption").focus(); return; }
+      body.caption = $("caption").value.trim(); saveCapHist();
+    }
     if (S.mode === "generate") { body.aspect = $("aspect").value; body.megapixels = S.mp; }
     else {
       if (!S.slots[0]) { toast(t("needSource"), true); return; }
@@ -331,8 +336,14 @@
     const v = curVariant();
     if (v && v.file) {
       const req = S.job.request;
+      if (req.mode === "upscale") {
+        const o = S.outputs.find((x) => x.file === v.file) || {};
+        return { file: v.file, meta: { ...o, mode: "upscale", prompt: v.prompt, seed: v.seed, size: v.size, render_s: v.render_s, factor: v.factor,
+          upscaler: req.upscaler, upscaled_from: v.source_file, job: S.job.id, sent: o.sent || (v.sent ? [v.sent] : null) }, before: { out: v.source_file } };
+      }
       const before = req.mode === "edit" ? (req.chain && req.chain.length && S.sel > 0 ? { out: S.job.variants[S.sel - 1].file } : { input: req.source }) : null;
-      return { file: v.file, meta: { ...req, prompt: v.prompt, seed: v.seed, caption: v.caption, size: v.size, render_s: v.render_s, job: S.job.id }, before };
+      const o = S.outputs.find((x) => x.file === v.file) || {};
+      return { file: v.file, meta: { ...req, prompt: v.prompt, seed: v.seed, caption: v.caption, size: v.size, render_s: v.render_s, job: S.job.id, sent: o.sent }, before };
     }
     if (S.view) return S.view;
     return null;
@@ -350,9 +361,11 @@
     $("progress").hidden = !running;
     if (running) {
       const pr = j.progress || {};
-      $("prog-text").textContent = j.status === "queued" ? t("queued") : `${pr.step || 0}/${pr.steps || j.request.steps}`;
-      $("prog-node").textContent = (vs.length > 1 ? `v${(pr.variant || 0) + 1}/${vs.length} · ` : "") + (pr.node || "");
+      const stTxt = t("st_" + (pr.stage || "prep"));
+      $("prog-text").textContent = j.status === "queued" ? t("queued") : pr.stage === "render" && pr.steps ? `${pr.step || 0}/${pr.steps}` : `${Math.round(pr.pct || 0)}%`;
+      $("prog-node").textContent = (vs.length > 1 ? `v${(pr.variant || 0) + 1}/${vs.length} · ` : "") + (j.status === "queued" ? "" : stTxt);
     }
+    renderStepline(j);
     if (j && j.status === "error") toastOnce(j.id + "err", j.error || "error", true);
     renderStage();
   }
@@ -365,7 +378,10 @@
     const has = !!(c && c.file);
     $("stage-empty").hidden = has || !$("progress").hidden;
     ["img-main", "cmp", "side", "diff", "grid4"].forEach((id) => { $(id).hidden = true; });
-    ["act-reuse", "act-edit", "act-video", "act-fav"].forEach((id) => { $(id).disabled = !has; });
+    ["act-reuse", "act-edit", "act-video", "act-fav", "act-up", "act-del"].forEach((id) => { $(id).disabled = !has; });
+    const running = S.job && (S.job.status === "running" || S.job.status === "queued");
+    if (running && S.job.variants.some((v) => v.file === (c && c.file))) $("act-del").disabled = true;
+    renderSent(c);
     $("act-dl").setAttribute("aria-disabled", has ? "false" : "true");
     $("caption-out").hidden = !(has && c.meta && c.meta.caption && c.meta.caption !== c.meta.prompt);
     if (!has) { $("meta-line").textContent = ""; return; }
@@ -373,7 +389,8 @@
     $("act-fav").textContent = S.favs.has(c.file) ? "★" : "☆";
     $("caption-text").textContent = c.meta.caption || "";
     const m = c.meta;
-    $("meta-line").textContent = [c.file, m.size ? m.size.join("×") : "", "seed " + m.seed, m.render_s ? m.render_s + " s" : "", m.mode].filter(Boolean).join(" · ");
+    $("meta-line").textContent = [c.file, m.size ? m.size.join("×") : "", m.seed != null ? "seed " + m.seed : "", m.render_s ? m.render_s + " s" : "",
+      m.mode === "upscale" ? `✨ ×${m.factor || ""} ${m.upscaler || ""}` : m.mode].filter(Boolean).join(" · ");
     const bu = beforeUrl(c.before);
     let mode = S.cmp;
     if ((mode === "slider" || mode === "side" || mode === "diff") && !bu) mode = "single";
@@ -428,7 +445,7 @@
     if (m.magic_seed !== undefined) $("magic-seed").value = m.magic_seed;
     if (m.aspect) { $("aspect").value = m.aspect; } if (m.megapixels) { S.mp = m.megapixels; renderPresets(); }
     if (m.snapback) { $("snap-on").checked = m.snapback.enabled; $("snap-th").value = m.snapback.change_threshold; $("snap-blur").value = m.snapback.blur; $("snap-feather").value = m.snapback.feather; $("snap-shade").checked = m.snapback.shade_match; syncSnapOutputs(); }
-    if (m.caption && m.caption !== m.prompt) { $("caption").value = m.caption; $("caption-box").hidden = false; }
+    if (m.caption && m.caption !== m.prompt) { let cap = m.caption; try { cap = JSON.stringify(JSON.parse(cap), null, 1); } catch (e) { /* raw */ } setCaption(cap, false); S.capOrig = cap; S.capPrompt = null; }
     if (m.mode === "edit" && m.source) {
       S.slots = [null, null, null, null, null];
       [m.source, ...(m.refs || [])].forEach((n, i) => { if (i < 5) S.slots[i] = { name: n, w: 0, h: 0 }; });
@@ -445,11 +462,9 @@
       $("prompt").focus(); loadInputs();
     } catch (err) { toast(err.message, true); }
   });
-  $("act-video").addEventListener("click", async () => {
-    const c = current(); if (!c) return;
-    try { const r = await api("/api/send-to-video", { json: { file: c.file, fit: $("video-fit").value || null } }); toast(t("sent") + r.refmods_name); }
-    catch (err) { toast(err.message, true); }
-  });
+  $("act-video").addEventListener("click", () => { const c = current(); if (c) openSend(c.file); });
+  $("act-up").addEventListener("click", () => { const c = current(); if (c) openUpscale([c.file]); });
+  $("act-del").addEventListener("click", () => { const c = current(); if (c) askDelete({ file: c.file }); });
   $("act-fav").addEventListener("click", async () => {
     const c = current(); if (!c) return;
     const r = await api("/api/favorites", { json: { file: c.file } }).catch((e) => { toast(e.message, true); return null; });
@@ -466,9 +481,15 @@
     if (S.filter === "inputs") {
       items = S.inputs.map((f) => `<button type="button" data-in="${esc(f.name)}" draggable="true" title="${esc(f.name)}"><img loading="lazy" src="/api/inputs/${enc(f.name)}?thumb=256" alt=""></button>`);
     } else {
-      const list = S.filter === "fav" ? S.outputs.filter((f) => S.favs.has(f.file)) : S.outputs;
+      const list = S.filter === "fav" ? S.outputs.filter((f) => S.favs.has(f.file)) : S.filter === "up" ? S.outputs.filter((f) => f.mode === "upscale")
+        : S.filter === "sent" ? S.outputs.filter((f) => f.sent) : S.outputs;
       const cur = current();
-      items = list.map((f) => `<button type="button" data-out="${esc(f.file)}" class="${cur && cur.file === f.file ? "on" : ""}" title="${esc(f.prompt || f.file)}"><img loading="lazy" src="${outUrl(f.file)}?thumb=256" alt="">${S.favs.has(f.file) ? '<span class="star">★</span>' : ""}<span class="mode">${esc((f.mode || "").slice(0, 4))}</span></button>`);
+      items = list.map((f) => `<div class="tile ${cur && cur.file === f.file ? "on" : ""}" data-out="${esc(f.file)}">
+        <button type="button" class="tile-open" title="${esc(f.prompt || f.file)}"><img loading="lazy" src="${outUrl(f.file)}?thumb=256" alt=""></button>
+        ${S.favs.has(f.file) ? '<span class="star">★</span>' : ""}<span class="mode">${f.mode === "upscale" ? "✨×" + (f.factor || "") : esc((f.mode || "").slice(0, 4))}</span>
+        ${f.sent ? `<span class="tile-sent" title="${esc(t("sentBadge") + " · " + f.sent[0].mention)}">🎬</span>` : ""}
+        <div class="tile-acts"><button type="button" data-a="up" title="${esc(t("upscale"))}">✨</button><button type="button" data-a="send" title="${esc(t("sendVideo"))}">📤</button><button type="button" data-a="del" title="${esc(t("delete"))}">🗑</button></div></div>`);
+      if (!items.length) items = [`<p class="hint">${esc(t(S.filter === "all" ? "libEmpty" : "libEmptyFilter"))}</p>`];
     }
     $("strip").innerHTML = items.join("");
   }
@@ -480,11 +501,19 @@
   $("strip").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.in) { useInput(b.dataset.in); return; }
-    const f = S.outputs.find((x) => x.file === b.dataset.out); if (!f) return;
-    S.job = null; sendWatch();
-    S.view = { file: f.file, meta: f, before: f.mode === "edit" && f.source ? { input: f.source } : null };
-    renderJob(); renderStrip();
+    const tile = b.closest(".tile"); if (!tile) return;
+    const f = S.outputs.find((x) => x.file === tile.dataset.out); if (!f) return;
+    const a = b.dataset.a;
+    if (a === "up") { openUpscale([f.file]); return; }
+    if (a === "send") { openSend(f.file); return; }
+    if (a === "del") { askDelete({ file: f.file }); return; }
+    showOutput(f);
   });
+  function showOutput(f) {
+    S.job = null; sendWatch();
+    S.view = { file: f.file, meta: f, before: f.mode === "edit" && f.source ? { input: f.source } : f.mode === "upscale" && f.upscaled_from ? { out: f.upscaled_from } : null };
+    renderJob(); renderStrip();
+  }
   $("strip").addEventListener("dragstart", (e) => { const b = e.target.closest("[data-in]"); if (b) e.dataTransfer.setData("text/rmb-input", b.dataset.in); });
 
   // ------------------------------------------------------------------ dashboard
@@ -502,10 +531,14 @@
         r.jobs.map((j) => `<tr><td class="mono small">${esc(j.id)}</td><td>${esc(j.mode)}</td><td class="mono">${j.variants.filter((v) => v.status === "done").length}/${j.variants.length}</td>
         <td class="${j.status === "done" ? "ok-t" : j.status === "error" ? "err-t" : "bad-t"}" title="${esc(j.error || "")}">${esc(j.status)}</td>
         <td class="mono">${j.finished_at && j.started_at ? Math.round(j.finished_at - j.started_at) + " s" : ""}</td>
-        <td><button class="btn btn-sm" type="button" data-open="${esc(j.id)}">↗</button></td></tr>`).join("");
+        <td class="nowrap"><button class="btn btn-sm" type="button" data-open="${esc(j.id)}" title="${esc(t("open"))}">↗</button>
+          <button class="btn btn-sm btn-ghost btn-del" type="button" data-deljob="${esc(j.id)}" title="${esc(t("delete"))}" ${j.status === "running" || j.status === "queued" ? "disabled" : ""}>🗑</button></td></tr>`).join("");
+      S.jobsList = r.jobs;
     } catch (e) { /* */ }
   }
   $("jobs-tbl").addEventListener("click", async (e) => {
+    const d = e.target.closest("[data-deljob]");
+    if (d) { const j = (S.jobsList || []).find((x) => x.id === d.dataset.deljob); if (j) askDelete({ job: j }); return; }
     const b = e.target.closest("[data-open]"); if (!b) return;
     try { const j = await api("/api/jobs/" + encodeURIComponent(b.dataset.open)); S.sel = 0; watch(j); showView("studio"); } catch (err) { toast(err.message, true); }
   });
@@ -513,6 +546,7 @@
     $("view-studio").hidden = v !== "studio"; $("view-dashboard").hidden = v !== "dashboard";
     document.querySelectorAll("#view-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === v));
     if (v === "dashboard") { loadJobs(); renderDashboard(); }
+    store.set("rmbi.view", v);
   }
   $("view-tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showView(b.dataset.view); });
   $("cu-badge").addEventListener("click", () => showView("dashboard"));
@@ -520,27 +554,64 @@
   $("cu-add").addEventListener("click", async () => { await api("/api/cu", { json: { action: "add", amount: 200 } }).catch((e) => toast(e.message, true)); });
 
   // ------------------------------------------------------------------ monitor drawer
-  function openDrawer(open) { $("monitor").hidden = !open; $("monitor-btn").setAttribute("aria-expanded", String(open)); if (open) renderLog(); }
+  function openDrawer(open) {
+    $("monitor").hidden = !open; $("monitor-btn").setAttribute("aria-expanded", String(open)); $("monitor-btn").classList.toggle("on", open);
+    if (open) { $("log-dot").hidden = true; setFollow(true); renderLog(); }
+  }
   $("monitor-btn").addEventListener("click", () => openDrawer($("monitor").hidden));
   $("status-pill").addEventListener("click", () => openDrawer($("monitor").hidden));
   $("monitor-close").addEventListener("click", () => openDrawer(false));
   $("log-filter").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.logLevel = b.dataset.l; document.querySelectorAll("#log-filter button").forEach((x) => x.classList.toggle("on", x === b)); renderLog(); });
-  $("log-src").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; S.logSrc = b.dataset.s; document.querySelectorAll("#log-src button").forEach((x) => x.classList.toggle("on", x === b)); renderLog(); });
+  function pickLogSrc(v) { S.logSrc = v; store.set("rmbi.logSrc", v); document.querySelectorAll("#log-src button").forEach((x) => x.classList.toggle("on", x.dataset.s === v)); setFollow(true); renderLog(); }
+  $("log-src").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) pickLogSrc(b.dataset.s); });
+  const jobLevel = (txt) => /❌|error|traceback/i.test(txt) ? "error" : /⚠️|warn/i.test(txt) ? "warn" : "info";
+  function jobLogLines() {
+    const lines = (S.job && S.job.log) || [];
+    return lines.map((txt, i) => [i + 1, jobLevel(txt), "job", txt]);
+  }
   function visibleLogs() {
-    return S.logs.filter((l) => (S.logLevel === "all" || l[1] === S.logLevel || (S.logLevel === "warn" && l[1] === "error")) && (S.logSrc === "all" || l[2] === S.logSrc));
+    const src = S.logSrc;
+    const base = src === "job" ? jobLogLines() : S.logs.filter((l) => src === "all" || l[2] === src);
+    const cut = S.logCleared[src] || 0;
+    return base.filter((l) => l[0] > cut && (S.logLevel === "all" || l[1] === S.logLevel || (S.logLevel === "warn" && l[1] === "error")));
   }
+  let logRaf = 0;
   function renderLog() {
-    if ($("monitor").hidden) return;
-    const el = $("log"); const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
-    el.innerHTML = visibleLogs().slice(-800).map((l) => `<span class="l-${l[1]} s-${l[2]}">${esc(l[3])}</span>`).join("\n");
-    if (atBottom) el.scrollTop = el.scrollHeight;
+    if ($("monitor").hidden || logRaf) return;
+    logRaf = requestAnimationFrame(() => {
+      logRaf = 0;
+      const el = $("log"); const list = visibleLogs().slice(-800);
+      el.innerHTML = list.length ? list.map((l) => `<span class="l-${l[1]} s-${l[2]}">${esc(l[3])}</span>`).join("\n") : `<span class="muted">${esc(t(S.logSrc === "job" ? "logEmptyJob" : "logEmpty"))}</span>`;
+      if (S.logFollow) el.scrollTop = el.scrollHeight;
+    });
   }
+  function setFollow(on) { S.logFollow = on; $("log-follow").classList.toggle("on", on); $("log-follow").setAttribute("aria-pressed", String(on)); $("log-follow").textContent = on ? "⤓ " + t("follow") : "⤓ " + t("toLatest"); if (on) { const el = $("log"); el.scrollTop = el.scrollHeight; } }
+  $("log").addEventListener("scroll", () => { const el = $("log"); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 24; if (atEnd !== S.logFollow) setFollow(atEnd); }, { passive: true });
+  $("log-follow").addEventListener("click", () => setFollow(true));
+  $("log-clear").addEventListener("click", () => {
+    const src = S.logSrc;
+    S.logCleared[src] = src === "job" ? jobLogLines().length : (S.logs.length ? S.logs[S.logs.length - 1][0] : 0);
+    renderLog(); toast(t("logCleared"));
+  });
   $("log-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(visibleLogs().map((l) => l[3]).join("\n")); toast(t("copied")); } catch (e) { toast(e.message, true); } });
   $("log-diag").addEventListener("click", async () => {
     const d = $("diag"); d.hidden = false; d.textContent = "…";
     try { d.textContent = (await api("/api/ai/diagnose", { method: "POST" })).text; } catch (err) { d.textContent = err.message; }
   });
-  $("free-vram").addEventListener("click", async () => { await api("/api/free", { method: "POST" }).catch(() => {}); toast("VRAM ✓"); });
+  async function freeVram(btn) {
+    const before = S.status && S.status.gpu ? S.status.gpu.vram_used_gb : null;
+    if (btn) { btn.disabled = true; btn.classList.add("spin"); }
+    try {
+      await api("/api/free", { method: "POST" });
+      setTimeout(() => {
+        const after = S.status && S.status.gpu ? S.status.gpu.vram_used_gb : null;
+        toast(before != null && after != null ? t("freed", { a: (+before).toFixed(1), b: (+after).toFixed(1) }) : t("freedPlain"));
+      }, 2500);
+    } catch (err) { toast(t("freeFail") + err.message, true); }
+    finally { setTimeout(() => { if (btn) { btn.disabled = false; btn.classList.remove("spin"); } }, 2500); }
+  }
+  $("free-vram").addEventListener("click", (e) => freeVram(e.currentTarget));
+  $("mh-free").addEventListener("click", (e) => freeVram(e.currentTarget));
 
   // ------------------------------------------------------------------ live status
   const gb = (x) => (x == null ? "–" : (+x).toFixed(1));
@@ -548,18 +619,33 @@
   function onTick(st) {
     S.status = st;
     const c = st.comfy || {}; const g = st.gpu || {}; const d = st.drive || {};
-    setDot("sd-drive", d.ok ? "ok" : d.mounted ? "warn" : "down", `Google Drive · ${d.latency_ms ?? "–"} ms · free ${d.free_gb ?? "–"} GB`);
-    const busy = !!(c.render && c.render.prompt_id);
-    setDot("sd-comfy", !c.online ? "down" : busy ? "busy" : "ok", `ComfyUI · queue ${(c.queue || {}).running || 0}/${(c.queue || {}).pending || 0}`);
+    // ไฟสถานะตามผลจริง: เขียว = ใช้ได้ (กะพริบ = กำลังทำงาน) · ส้ม = ใช้ได้แต่มีปัญหา · แดง = ใช้ไม่ได้ · เทา = ยังไม่ได้ตรวจ/ไม่ได้ตั้ง
+    const busy = !!(c.render && c.render.prompt_id) || !!st.busy;
+    const dmin = (S.app && S.app.drive_min_gb) || 3;
+    if (!d.checked_at) setDot("sd-drive", "off", t("dotChecking"));
+    else if (!d.mounted || !d.ok) setDot("sd-drive", "down", d.mounted ? t("driveWriteFail") : t("driveNotMounted"));
+    else if ((d.latency_ms || 0) > 2000 || (d.free_gb != null && d.free_gb < dmin)) setDot("sd-drive", "warn", `Google Drive · ${d.latency_ms} ms · free ${d.free_gb ?? "–"} GB · ${t("driveSlow")}`);
+    else setDot("sd-drive", "ok", `Google Drive · ${d.latency_ms ?? "–"} ms · free ${d.free_gb ?? "–"} GB`);
+    const q = c.queue || {};
+    if (!c.online) setDot("sd-comfy", "down", t("comfyDown"));
+    else if (!c.ws) setDot("sd-comfy", "warn", t("comfyNoWs"));
+    else setDot("sd-comfy", busy ? "busy" : "ok", `ComfyUI · ${busy ? t("rendering") : t("ready")} · queue ${q.running || 0}/${q.pending || 0}`);
     const hf = st.hf || {};
     setDot("sd-hf", hf.state === "ok" ? "ok" : hf.state === "unknown" ? "off" : "warn", hf.text || "");
     const vr = g.vram_total_gb ? g.vram_used_gb / g.vram_total_gb : 0;
-    setDot("sd-gpu", !g.available ? "off" : vr > 0.92 ? "warn" : busy ? "busy" : "ok", `${g.name || "GPU"} · ${gb(g.vram_used_gb)}/${gb(g.vram_total_gb)} GB · ${g.load ?? 0}% · ${g.temp_c ?? "–"}°C`);
+    const gtip = `${g.name || "GPU"} · VRAM ${gb(g.vram_used_gb)}/${gb(g.vram_total_gb)} GB · ${g.load ?? 0}% · ${g.temp_c ?? "–"}°C`;
+    if (!g.available) setDot("sd-gpu", c.online ? "down" : "off", t("noGpu"));
+    else if (vr > 0.92 || (g.temp_c || 0) >= 85) setDot("sd-gpu", "warn", gtip + " · " + t("gpuHot"));
+    else setDot("sd-gpu", busy ? "busy" : "ok", gtip);
     $("sd-gpu-name").textContent = S.app ? S.app.gpu : "GPU";
+    const gm = st.gemini || {};
+    const gmState = gm.state === "ok" ? "ok" : gm.state === "warn" ? "warn" : gm.state === "bad" ? "down" : "off";
+    setDot("sd-gemini", gmState, gm.state === "off" ? t("geminiOff") : gm.state === "checking" ? t("dotChecking") : `Gemini · ${gm.text || gm.state}${gm.via === "call" ? " · " + t("lastCall") : ""}`);
+    renderMem(st);
     // pill
     const job = st.job; let txt, led;
     if (!c.online) { txt = t("offline"); led = "down"; }
-    else if (job && job.status === "running") { const p = job.progress || {}; txt = `${t("rendering")} ${p.step || 0}/${p.steps || ""}`; led = "busy"; }
+    else if (job && job.status === "running") { const p = job.progress || {}; txt = `${t("st_" + (p.stage || "prep"))} ${p.stage === "render" && p.steps ? `${p.step || 0}/${p.steps}` : Math.round(p.pct || 0) + "%"}`; led = "busy"; }
     else if (st.queued) { txt = t("queued") + " " + st.queued; led = "busy"; }
     else if (S.app && !Object.values(S.app.models.presets).some((p) => p.ready)) { txt = t("noModel"); led = "warn"; }
     else { txt = t("ready"); led = "ok"; }
@@ -586,11 +672,18 @@
       `Drive ${d.latency_ms ?? "–"} ms`, `ComfyUI ${c.online ? "online" : "offline"}`].map((x) => `<span>${x}</span>`).join("");
     const up = st.uptime_s ? `${Math.floor(st.uptime_s / 3600)}h ${Math.floor(st.uptime_s % 3600 / 60)}m` : "";
     $("footer").textContent = `RMB Image Studio ${S.app ? S.app.version : ""} · ${S.app && S.app.git.commit ? S.app.git.commit : ""} · up ${up} · CPU ${(st.system || {}).cpu_percent ?? 0}%`;
+    const pj = st.job;
+    $("topprog").hidden = !(pj && pj.status === "running");
+    if (pj && pj.status === "running") $("topprog-fill").style.width = Math.max(2, (pj.progress || {}).pct || 0) + "%";
+    cardDots();
   }
   let lastPreview = 0;
   function onWatch(job) {
     const prev = S.job; S.job = job;
-    if (job.status === "done" && prev && prev.status !== "done") { loadOutputs(); toastOnce(job.id + "ok", "✓ " + job.variants.filter((v) => v.status === "done").length + " " + t("images")); }
+    if (job.status === "done" && prev && prev.status !== "done") {
+      loadOutputs(); toastOnce(job.id + "ok", "✓ " + job.variants.filter((v) => v.status === "done").length + " " + t("images") + (job.mode === "upscale" && job.request.then_send ? " · 📤 RMB Video" : ""));
+    }
+    if (S.logSrc === "job") renderLog();
     const firstDone = job.variants.findIndex((v) => v.file);
     if (curVariant() && !curVariant().file && firstDone >= 0 && job.status !== "running") S.sel = firstDone;
     renderJob();
@@ -607,7 +700,11 @@
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.status) onTick(m.status);
-      if (m.log) { S.logs.push(...m.log); if (S.logs.length > 3000) S.logs = S.logs.slice(-3000); renderLog(); }
+      if (m.log) {
+        S.logs.push(...m.log); if (S.logs.length > 3000) S.logs = S.logs.slice(-3000);
+        if ($("monitor").hidden && m.log.some((l) => l[1] === "error")) $("log-dot").hidden = false;
+        renderLog();
+      }
       if (m.watch) onWatch(m.watch);
     };
     ws.onclose = () => setTimeout(connect, 2000);
@@ -618,11 +715,15 @@
     const typing = e.target && /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName);
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); generate(); return; }
     if (e.altKey && (e.key === "1" || e.key === "2")) { e.preventDefault(); setMode(e.key === "1" ? "generate" : "edit"); return; }
-    if (e.key === "Escape") { openDrawer(false); return; }
+    if (e.key === "Escape") { if (!$("modal-bg").hidden) { closeModal(); return; } openDrawer(false); return; }
+    if (!$("modal-bg").hidden) return;
     if (typing) return;
     if (/^[1-4]$/.test(e.key) && S.job && S.job.variants[+e.key - 1]) { S.sel = +e.key - 1; renderJob(); }
     else if (e.key === "e" || e.key === "E") $("act-edit").click();
     else if (e.key === "v" || e.key === "V") $("act-video").click();
+    else if (e.key === "u" || e.key === "U") $("act-up").click();
+    else if (e.key === "Delete") $("act-del").click();
+    else if (e.key === "l" || e.key === "L") openDrawer($("monitor").hidden);
     else if (e.key === " " && !e.repeat) {
       const c = current(); const bu = c && beforeUrl(c.before);
       if (bu) { e.preventDefault(); $("img-main").dataset.after = $("img-main").src; $("img-main").src = bu; }
@@ -632,14 +733,380 @@
     if (e.key === " " && $("img-main").dataset.after) { $("img-main").src = $("img-main").dataset.after; delete $("img-main").dataset.after; }
   });
 
+  // ------------------------------------------------------------------ step line (Progress) during a job
+  const STEP_UI = ["prep", "load", "render", "save"];
+  const fmtDur = (s) => { s = Math.max(0, Math.round(s)); return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : `${s}s`; };
+  let stepTimer = null;
+  function renderStepline(j) {
+    const box = $("stepline");
+    if (!j || j.status === "error" && !j.started_at) { box.hidden = true; return; }
+    box.hidden = false;
+    const pr = j.progress || {}; const st = pr.stages || {};
+    const running = j.status === "running" || j.status === "queued";
+    const ui = (k) => k === "prep" ? (st.magic === "active" || st.prep === "active" ? "active" : (st.prep || st.magic) ? "done" : "") : (st[k] || "");
+    box.querySelectorAll("#steps-ol li").forEach((li) => {
+      let s = ui(li.dataset.st);
+      if (!running && j.status === "done") s = s === "cached" ? "cached" : s ? "done" : "cached";
+      if (!running && j.status !== "done" && s === "active") s = "fail";
+      li.className = s;
+      li.title = s === "cached" ? t("stCached") : "";
+    });
+    const prepLi = box.querySelector('[data-st="prep"] span');
+    prepLi.textContent = st.magic === "active" ? t("st_magic") : t("stPrep");
+    $("st-steps").textContent = pr.stage === "render" && pr.steps ? `${pr.step || 0}/${pr.steps}` : "";
+    const pct = j.status === "done" ? 100 : Math.round(pr.pct || 0);
+    $("sl-fill").style.width = pct + "%";
+    box.classList.toggle("is-done", j.status === "done"); box.classList.toggle("is-err", j.status === "error" || j.status === "cancelled");
+    const n = j.variants.length;
+    const label = j.mode === "upscale" ? "✨ Upscale" : j.request.chain && j.request.chain.length ? "Chain" : j.mode === "edit" ? "Precise Edit" : "Generate";
+    $("sl-text").textContent = j.status === "queued" ? t("queued") : j.status === "done" ? `✅ ${label} · ${n} ${t("images")}` :
+      j.status === "error" ? `❌ ${t("failed")}` : j.status === "cancelled" ? `■ ${t("cancelled")}` :
+      `${label}${n > 1 ? ` · v${(pr.variant || 0) + 1}/${n}` : ""} · ${t("st_" + (pr.stage || "prep"))}${pr.node ? " · " + pr.node : ""} · ${pct}%`;
+    const tick = () => {
+      const jj = S.job; if (!jj || jj.id !== j.id) return;
+      const end = jj.finished_at || Date.now() / 1000; const el = jj.started_at ? end - jj.started_at : 0;
+      const eta = S.status && S.status.comfy && S.status.comfy.render ? S.status.comfy.render.eta_s : null;
+      $("sl-time").textContent = jj.started_at ? `⏱ ${fmtDur(el)}${eta && jj.status === "running" && (jj.progress || {}).stage === "render" ? ` · ETA ~${fmtDur(eta)}` : ""}` : "";
+    };
+    tick(); clearInterval(stepTimer); if (running) stepTimer = setInterval(tick, 1000);
+    const log = j.log || [];
+    $("sl-last").textContent = log.length ? log[log.length - 1].replace(/^\d\d:\d\d:\d\d /, "") : "";
+    if ($("sl-log").open) { const pre = $("sl-log-pre"); const end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20; pre.textContent = log.join("\n"); if (end) pre.scrollTop = pre.scrollHeight; }
+  }
+  $("sl-log").addEventListener("toggle", () => { store.set("rmbi.slLog", $("sl-log").open); if (S.job) renderStepline(S.job); const pre = $("sl-log-pre"); pre.scrollTop = pre.scrollHeight; });
+  $("sl-log").open = !!store.get("rmbi.slLog", false);
+
+  // ------------------------------------------------------------------ RAM / VRAM HUD
+  function renderMem(st) {
+    const g = st.gpu || {}, sy = st.system || {};
+    const hot = (p) => (p >= 90 ? "hot" : p >= 75 ? "warm" : "");
+    const rp = sy.ram_total_gb ? (100 * sy.ram_used_gb) / sy.ram_total_gb : 0;
+    const vp = g.vram_total_gb ? (100 * g.vram_used_gb) / g.vram_total_gb : 0;
+    $("mh-ram").textContent = sy.ram_total_gb ? `${gb(sy.ram_used_gb)}/${Math.round(sy.ram_total_gb)}G` : "–";
+    $("mh-vram").textContent = g.available ? `${gb(g.vram_used_gb)}/${Math.round(g.vram_total_gb)}G` : t("noGpuShort");
+    $("mh-ram-bar").style.width = rp.toFixed(1) + "%"; $("mh-ram-bar").className = hot(rp);
+    $("mh-vram-bar").style.width = vp.toFixed(1) + "%"; $("mh-vram-bar").className = hot(vp);
+    $("memhud").title = `System RAM ${sy.ram_used_gb ?? "?"} / ${sy.ram_total_gb ?? "?"} GB (${rp.toFixed(0)}%)\n` +
+      (g.available ? `GPU VRAM ${g.vram_used_gb} / ${g.vram_total_gb} GB (${vp.toFixed(0)}%) · ${g.name}` : t("noGpu"));
+    const busy = !!st.busy;
+    $("mh-free").disabled = busy || !(st.comfy || {}).online; $("free-vram").disabled = $("mh-free").disabled;
+    $("mh-free").title = busy ? t("freeBusy") : t("freeVramTip");
+  }
+
+  // ------------------------------------------------------------------ card status dots
+  // เขียวกะพริบ = กำลังทำงาน/ใช้งานอยู่ · ม่วง = พร้อมใช้ · ส้ม = ไฟล์ไม่ครบ/ตั้งค่าขาด
+  function setCd(key, state, tip) {
+    document.querySelectorAll(`.cdot[data-cd="${key}"]`).forEach((d) => {
+      const live = state === "on" && rendering();
+      const cls = `cdot st-${state}${live ? " live" : ""}`;
+      if (d.className !== cls) d.className = cls;
+      d.title = tip || t("cd_" + state);
+    });
+  }
+  const rendering = () => !!(S.job && (S.job.status === "running" || S.job.status === "queued"));
+  function cardDots() {
+    if (!S.app) return;
+    const key = curKey(); const ms = (S.app.models.presets || {})[key] || {};
+    const busy = rendering(); const mode = S.job && S.job.mode;
+    if (ms.missing && ms.missing.length) setCd("model", "warn", t("cdModelMissing", { n: ms.missing.length }));
+    else setCd("model", busy && mode !== "upscale" ? "on" : "idle", busy ? t("rendering") : t("cd_idle"));
+    if (S.mode === "edit") {
+      const used = S.slots.slice(0, maxRefs()).reduce((a, s) => a + tokenOf(s), 0);
+      const limit = (((P().capabilities || {}).refs) || {}).token_budget || 20480;
+      if (!S.slots[0]) setCd("refs", "warn", t("needSource"));
+      else if (used > limit) setCd("refs", "warn", t("cdTokens"));
+      else setCd("refs", busy ? "on" : "idle", t("cdRefs", { n: S.slots.filter(Boolean).length }));
+    }
+    const txt = $("prompt").value.trim();
+    setCd("prompt", !txt && !captionText() ? "warn" : busy ? "on" : "idle", !txt ? t("cdPromptEmpty") : undefined);
+    const magicOn = $("magic").checked;
+    const capBad = !$("caption-box").hidden && capInfo().bad;
+    const loraMissing = (((S.app.models || {}).files || {}).ideo46_magic_lora || {}).ready === false;
+    if (capBad) setCd("magic", "warn", t("capInvalid"));
+    else if (magicOn && loraMissing) setCd("magic", "warn", t("cdLoraMissing"));
+    else if (!$("caption-box").hidden && S.capPrompt !== null && S.capPrompt !== $("prompt").value) setCd("magic", "warn", t("capStale"));
+    else setCd("magic", magicOn || captionText() ? (busy && ((S.job.progress || {}).stages || {}).magic === "active" ? "on" : "idle") : "idle",
+      captionText() ? t("cdCaption") : magicOn ? t("cdMagicOn") : t("cdMagicOff"));
+    if (S.mode === "generate") setCd("size", busy ? "on" : "idle");
+    const c = current();
+    setCd("output", busy ? "on" : c && c.file ? "idle" : "idle", busy ? t("rendering") : undefined);
+    const ups = S.app.upscalers || [];
+    setCd("library", ups.length && ups.every((u) => !u.ready) ? "warn" : "idle", ups.length && ups.every((u) => !u.ready) ? t("cdUpMissing") : t("cdLibrary", { n: S.outputs.length }));
+  }
+  setInterval(() => { if (!document.hidden) cardDots(); }, 1000);
+
+  // ------------------------------------------------------------------ modal
+  let modalClose = null;
+  function openModal(title, body, buttons, onClose) {
+    if ($("prefs").parentNode !== $("prefs-holder")) $("prefs-holder").appendChild($("prefs"));
+    $("modal-title").textContent = title; $("modal-body").innerHTML = body; $("modal-foot").innerHTML = "";
+    buttons.forEach((b) => {
+      const el = document.createElement("button"); el.type = "button"; el.className = "btn " + (b.cls || ""); el.textContent = b.label;
+      if (b.id) el.id = b.id;
+      el.addEventListener("click", () => b.on(el)); $("modal-foot").appendChild(el);
+    });
+    $("modal-bg").hidden = false; modalClose = onClose || null;
+    const f = $("modal").querySelector("[autofocus]") || $("modal-foot").lastElementChild; if (f) setTimeout(() => f.focus(), 30);
+  }
+  function closeModal() {
+    if ($("prefs").parentNode !== $("prefs-holder")) $("prefs-holder").appendChild($("prefs"));
+    $("modal-bg").hidden = true; $("modal-body").innerHTML = ""; if (modalClose) { const f = modalClose; modalClose = null; f(); }
+  }
+  $("modal-x").addEventListener("click", closeModal);
+  $("modal-bg").addEventListener("click", (e) => { if (e.target === $("modal-bg")) closeModal(); });
+  const thumb = (f) => `<img class="m-thumb" src="${outUrl(f)}?thumb=384" alt="">`;
+
+  // ------------------------------------------------------------------ 🗑 delete in 2 steps
+  function askDelete(target) {
+    const files = target.job ? target.job.variants.filter((v) => v.file).map((v) => v.file) : [target.file];
+    const title = target.job ? t("delJobTitle", { id: target.job.id }) : t("delTitle");
+    const list = files.slice(0, 6).map((f) => `<figure>${thumb(f)}<figcaption class="mono small">${esc(f)}</figcaption></figure>`).join("") +
+      (files.length > 6 ? `<p class="hint">+${files.length - 6}</p>` : "") + (!files.length ? `<p class="hint">${esc(t("delNoFiles"))}</p>` : "");
+    const body = `<div class="m-files">${list}</div>
+      <fieldset class="m-opts"><legend class="label">${esc(t("delHow"))}</legend>
+        <label class="m-opt"><input type="radio" name="delmode" value="hide" checked> <span><b>🙈 ${esc(t("delHide"))}</b><small>${esc(t("delHideSub"))}</small></span></label>
+        <label class="m-opt danger"><input type="radio" name="delmode" value="drive" ${files.length ? "" : "disabled"}> <span><b>🗑 ${esc(t("delDrive"))}</b><small>${esc(t("delDriveSub"))}</small></span></label>
+      </fieldset>`;
+    openModal(title, body, [
+      { label: t("cancel"), cls: "btn-ghost", on: closeModal },
+      { label: t("next") + " →", cls: "btn-primary", on: () => {
+        const mode = (document.querySelector('input[name="delmode"]:checked') || {}).value || "hide";
+        confirmDelete(target, files, mode);
+      } },
+    ]);
+  }
+  function confirmDelete(target, files, mode) {
+    const drive = mode === "drive";
+    const body = `<div class="m-confirm ${drive ? "danger" : ""}">
+      <p><b>${esc(drive ? t("delSure", { n: files.length }) : t("hideSure", { n: files.length || 1 }))}</b></p>
+      <ul class="mono small">${files.slice(0, 12).map((f) => `<li>outputs/${esc(f)}</li>`).join("")}</ul>
+      <p class="hint">${esc(drive ? t("delWarn") : t("hideNote"))}</p></div>`;
+    openModal(t("step2"), body, [
+      { label: "← " + t("back"), cls: "btn-ghost", on: () => askDelete(target) },
+      { label: drive ? "🗑 " + t("delConfirm") : "🙈 " + t("hideConfirm"), cls: drive ? "btn-danger" : "btn-primary", on: async (el) => {
+        el.disabled = true;
+        try {
+          const r = await api("/api/delete", { json: target.job ? { job_id: target.job.id, mode } : { file: files[0], mode } });
+          closeModal();
+          toast(drive ? t("deletedN", { n: r.deleted.length }) : t("hiddenN", { n: (r.hidden || []).length || 1 }));
+          const gone = new Set(files);
+          if (S.view && gone.has(S.view.file)) S.view = null;
+          if (S.job && (target.job ? S.job.id === target.job.id : S.job.variants.length === 1 && gone.has(S.job.variants[0].file))) { S.job = null; sendWatch(); }
+          S.outputs = S.outputs.filter((f) => !gone.has(f.file)); renderJob(); renderStrip(); loadOutputs();
+          if (!$("view-dashboard").hidden) loadJobs();
+        } catch (err) { el.disabled = false; toast(err.message, true); }
+      } },
+    ]);
+  }
+  $("unhide").addEventListener("click", async () => {
+    try { const r = await api("/api/unhide", { method: "POST" }); toast(t("unhidden", { n: r.restored })); loadJobs(); loadOutputs(); } catch (err) { toast(err.message, true); }
+  });
+
+  // ------------------------------------------------------------------ 📤 send to RMB Video (Drive handoff)
+  const fitOpts = (sel) => `<option value="">${esc(t("fitKeep"))}</option>` + ((S.app && S.app.video_fits) || []).map((f) => `<option ${f === sel ? "selected" : ""}>${esc(f)}</option>`).join("");
+  function suggestTag(f) {
+    const o = S.outputs.find((x) => x.file === f) || {};
+    const w = String(o.prompt || "").replace(/[^A-Za-z0-9ก-๙ ]+/g, " ").trim().split(/\s+/).filter((x) => x.length > 2).slice(0, 2).join("_");
+    return w.toLowerCase().slice(0, 24);
+  }
+  function openSend(file) {
+    if (S.app && !S.app.video_root_ok) toast(t("noVideoRoot"), true);
+    const o = S.outputs.find((x) => x.file === file) || {};
+    const prev = o.sent ? `<p class="sent-badge">✓ ${esc(t("sentBadge"))} · ${esc(o.sent[0].mention)} · ${esc(o.sent[0].at || "")}</p>` : "";
+    const body = `<div class="m-files"><figure>${thumb(file)}<figcaption class="mono small">${esc(file)}${o.size ? " · " + o.size.join("×") : ""}</figcaption></figure></div>${prev}
+      <label class="label" for="snd-tag">@tag <small class="muted">${esc(t("tagHint"))}</small></label>
+      <div class="tag-in"><span>@</span><input id="snd-tag" type="text" maxlength="32" autocomplete="off" autofocus placeholder="${esc(suggestTag(file) || "alice")}"></div>
+      <label class="label" for="snd-fit">${esc(t("fitLabel"))}</label><select id="snd-fit">${fitOpts(S.settings.handoff_fit || "")}</select>
+      <p class="hint mono small">→ MyDrive/ComfyUI/RMB_Video_Source/refmods/from_image/</p>
+      ${o.mode !== "upscale" ? `<p class="hint">${esc(t("sendUpHint"))}</p>` : ""}`;
+    openModal("📤 " + t("sendVideo"), body, [
+      { label: t("cancel"), cls: "btn-ghost", on: closeModal },
+      ...(o.mode !== "upscale" ? [{ label: "✨ " + t("upThenSend"), on: () => { const tag = $("snd-tag").value; closeModal(); openUpscale([file], { send: true, tag }); } }] : []),
+      { label: "📤 " + t("send"), cls: "btn-lime-solid", on: (el) => doSend(el, file, $("snd-tag").value, $("snd-fit").value, "ask") },
+    ]);
+    $("snd-tag").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("modal-foot").lastElementChild.click(); } });
+  }
+  async function doSend(el, file, tag, fit, onExists) {
+    el.disabled = true;
+    try {
+      const r = await api("/api/send-to-video", { json: { file, tag: tag || null, fit: fit || null, on_exists: onExists } });
+      closeModal(); showSent(r); loadOutputs();
+    } catch (err) {
+      el.disabled = false;
+      if (/มีไฟล์ชื่อ|exists/i.test(err.message) && tag) {
+        openModal(t("nameExistsTitle"), `<p>${esc(t("nameExists", { name: tag }))}</p>`, [
+          { label: t("cancel"), cls: "btn-ghost", on: closeModal },
+          { label: t("addStamp"), on: (b) => doSend(b, file, tag, fit, "stamp") },
+          { label: t("replace"), cls: "btn-danger", on: (b) => doSend(b, file, tag, fit, "replace") },
+        ]);
+      } else toast(err.message, true);
+    }
+  }
+  function showSent(r) {
+    toast(`${t("sent")}${r.refmods_name} · ${r.mention}`);
+    if (navigator.clipboard) navigator.clipboard.writeText(r.mention).catch(() => {});
+  }
+  function renderSent(c) {
+    const sent = c && c.meta && c.meta.sent;
+    $("sent-row").hidden = !(sent && sent.length);
+    if (sent && sent.length) $("sent-badge").textContent = `✓ ${t("sentBadge")} · ${sent[sent.length - 1].mention} · refmods/${sent[sent.length - 1].refmods}`;
+  }
+
+  // ------------------------------------------------------------------ ✨ Upscale Image (shared model with rmb-video-colab)
+  function openUpscale(files, opt = {}) {
+    const ups = (S.app && S.app.upscalers) || [];
+    if (!ups.length) { toast(t("noUpscaler"), true); return; }
+    const u0 = ups.find((u) => u.ready) || ups[0];
+    const o = S.outputs.find((x) => x.file === files[0]) || {};
+    const size = o.size || null;
+    const vram = S.status && S.status.gpu ? S.status.gpu.vram_used_gb : null;
+    const fac = S.settings.upscale_factor || u0.default_factor || 2;
+    const body = `<div class="m-files">${files.map((f) => `<figure>${thumb(f)}<figcaption class="mono small">${esc(f)}</figcaption></figure>`).join("")}</div>
+      <label class="label" for="up-key">${esc(t("upModel"))}</label>
+      <select id="up-key">${ups.map((u) => `<option value="${esc(u.key)}" ${u.key === u0.key ? "selected" : ""}>${esc(lab(u.label))}${u.ready ? "" : " · ⚠ " + esc(t("missing"))}</option>`).join("")}</select>
+      <p class="hint mono small" id="up-where"></p>
+      <span class="label">${esc(t("upFactor"))}</span><div class="seg" id="up-fac"></div>
+      <p class="hint mono" id="up-size"></p>
+      <p class="hint" id="up-vram"></p>
+      <label class="check"><input type="checkbox" id="up-send" ${opt.send ? "checked" : ""}> 📤 ${esc(t("upSendAfter"))}</label>
+      <div class="tag-in" id="up-tag-row" ${opt.send ? "" : "hidden"}><span>@</span><input id="up-tag" type="text" maxlength="32" placeholder="${esc(suggestTag(files[0]) || "tag")}" value="${esc(opt.tag || "")}"></div>`;
+    openModal("✨ " + t("upscale"), body, [
+      { label: t("cancel"), cls: "btn-ghost", on: closeModal },
+      { label: "✨ " + t("upStart"), cls: "btn-primary", id: "up-go", on: async (el) => {
+        el.disabled = true;
+        const send = $("up-send").checked;
+        try {
+          const job = await api("/api/upscale", { json: { files, upscaler: $("up-key").value, factor: +($("up-fac").querySelector(".on") || {}).dataset?.f || 2,
+            then_send: send ? { tag: $("up-tag").value || null, fit: S.settings.handoff_fit || null } : null } });
+          closeModal(); S.sel = 0; watch(job); showView("studio");
+          toast(t("upQueued"));
+        } catch (err) { el.disabled = false; toast(err.message, true); }
+      } },
+    ]);
+    let factor = fac;
+    const draw = () => {
+      const u = ups.find((x) => x.key === $("up-key").value) || u0;
+      if (!(u.factors || [2]).includes(factor)) factor = u.default_factor || u.factors[0];
+      $("up-fac").innerHTML = (u.factors || [2]).map((f) => `<button type="button" data-f="${f}" class="${f === factor ? "on" : ""}">×${f}</button>`).join("");
+      $("up-where").textContent = u.ready ? `📁 ${u.where || ""}${u.shared ? " · " + t("upShared") : ""}` : `⚠ ${t("upMissing", { f: (u.missing || []).join(", ") })}`;
+      if (size) {
+        const w = size[0] * factor, h = size[1] * factor, mp = (w * h) / 1048576;
+        $("up-size").textContent = `${size[0]}×${size[1]} → ${w}×${h} (${mp.toFixed(1)} MP)` + (mp > (u.max_out_mp || 36) ? " · " + t("upTooBig", { mp: u.max_out_mp || 36 }) : "");
+      } else $("up-size").textContent = files.length > 1 ? `${files.length} ${t("images")}` : "";
+      $("up-vram").textContent = vram != null && vram >= (u.free_before_gb || 4) ? t("upWillFree", { gb: (+vram).toFixed(1) }) : t("upTiles");
+      $("up-go").disabled = !u.ready;
+    };
+    draw();
+    $("up-key").addEventListener("change", draw);
+    $("up-fac").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; factor = +b.dataset.f; draw(); api("/api/settings", { json: { upscale_factor: factor } }).then((s) => { S.settings = s; }).catch(() => {}); });
+    $("up-send").addEventListener("change", () => { $("up-tag-row").hidden = !$("up-send").checked; });
+  }
+
+  // ------------------------------------------------------------------ settings + 🎬 RMB Video
+  function openSettings(focusVideo) {
+    const s = S.settings || {};
+    const body = `<label class="label" for="set-video">🎬 RMB Video URL</label>
+      <input id="set-video" type="text" inputmode="url" placeholder="https://xxxx.trycloudflare.com" value="${esc(s.video_url || "")}" ${focusVideo ? "autofocus" : ""}>
+      <p class="hint">${esc(t("videoUrlHint"))}</p>
+      <label class="label" for="set-fit">${esc(t("fitDefault"))}</label><select id="set-fit">${fitOpts(s.handoff_fit || "")}</select>
+      <label class="check"><input type="checkbox" id="set-free" ${s.auto_free ? "checked" : ""}> 🧹 ${esc(t("autoFree"))}</label>
+      <p class="hint">${esc(t("autoFreeHint"))}</p>`;
+    openModal("⚙ " + t("settings"), `<div id="prefs-slot"></div>` + body, [
+      { label: t("cancel"), cls: "btn-ghost", on: closeModal },
+      { label: t("save"), cls: "btn-primary", on: async (el) => {
+        el.disabled = true;
+        try {
+          S.settings = await api("/api/settings", { json: { video_url: $("set-video").value.trim(), handoff_fit: $("set-fit").value, auto_free: $("set-free").checked } });
+          closeModal(); toast(t("saved")); renderVideoBtn();
+        } catch (err) { el.disabled = false; toast(err.message, true); }
+      } },
+    ]);
+    $("prefs-slot").replaceWith($("prefs"));
+  }
+  function renderVideoBtn() { const u = (S.settings || {}).video_url; $("open-video").classList.toggle("unset", !u); $("open-video").title = u ? `${t("openVideoTip")} · ${u}` : t("videoUrlMissing"); }
+  $("settings-btn").addEventListener("click", () => openSettings(false));
+  $("open-video").addEventListener("click", () => {
+    const u = (S.settings || {}).video_url;
+    if (!u) { openSettings(true); toast(t("videoUrlMissing")); return; }
+    window.open(u, "rmb-video", "noopener");
+  });
+
+  // ------------------------------------------------------------------ Magic Prompt JSON caption editor
+  const captionText = () => (!$("caption-box").hidden && $("caption").value.trim()) || "";
+  function capInfo() {
+    const v = $("caption").value.trim();
+    if (!v) return { kind: "empty" };
+    if (!/^[\[{]/.test(v)) return { kind: "text" };
+    try { return { kind: "json", obj: JSON.parse(v) }; }
+    catch (e) {
+      const m = /position (\d+)/.exec(e.message); let where = "";
+      if (m) { const pos = +m[1]; const line = v.slice(0, pos).split("\n").length; where = t("capLine", { n: line }); }
+      return { kind: "bad", bad: true, msg: where || e.message };
+    }
+  }
+  function renderCapState() {
+    const i = capInfo(); const el = $("cap-state");
+    el.className = "cap-state mono " + (i.bad ? "bad" : i.kind === "json" ? "ok" : "");
+    el.textContent = i.kind === "json" ? "✓ JSON" : i.bad ? "✕ " + t("capInvalidShort") + " " + i.msg : i.kind === "text" ? t("capText") : "";
+    $("cap-format").disabled = $("cap-compact").disabled = i.kind !== "json";
+    $("cap-revert").disabled = S.capOrig === null || S.capOrig === $("caption").value;
+    $("cap-stale").hidden = !(S.capPrompt !== null && S.capPrompt !== $("prompt").value);
+    renderCapFields(i);
+  }
+  let fieldsLock = false;
+  function renderCapFields(i) {
+    const box = $("cap-fields-box");
+    const obj = i.kind === "json" && i.obj && typeof i.obj === "object" && !Array.isArray(i.obj) ? i.obj : null;
+    const keys = obj ? Object.keys(obj).filter((k) => typeof obj[k] === "string" || typeof obj[k] === "number") : [];
+    box.hidden = !keys.length;
+    if (!keys.length || fieldsLock) return;
+    $("cap-fields").innerHTML = keys.map((k) => `<label class="cap-f"><span class="mono small">${esc(k)}</span><textarea data-k="${esc(k)}" rows="${String(obj[k]).length > 90 ? 3 : 1}" spellcheck="false">${esc(obj[k])}</textarea></label>`).join("");
+  }
+  $("cap-fields").addEventListener("input", (e) => {
+    const ta = e.target.closest("textarea[data-k]"); if (!ta) return;
+    const i = capInfo(); if (i.kind !== "json") return;
+    const old = i.obj[ta.dataset.k]; i.obj[ta.dataset.k] = typeof old === "number" && ta.value.trim() !== "" && !isNaN(+ta.value) ? +ta.value : ta.value;
+    fieldsLock = true; $("caption").value = JSON.stringify(i.obj, null, 1); renderCapState(); fieldsLock = false; saveCapHist();
+  });
+  $("caption").addEventListener("input", () => { renderCapState(); });
+  $("caption").addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); const ta = $("caption"); const a = ta.selectionStart; ta.setRangeText(" ", a, ta.selectionEnd, "end"); renderCapState(); }
+  });
+  $("prompt").addEventListener("input", () => { if (!$("caption-box").hidden) renderCapState(); });
+  $("cap-format").addEventListener("click", () => { const i = capInfo(); if (i.kind === "json") { $("caption").value = JSON.stringify(i.obj, null, 1); renderCapState(); } });
+  $("cap-compact").addEventListener("click", () => { const i = capInfo(); if (i.kind === "json") { $("caption").value = JSON.stringify(i.obj); renderCapState(); } });
+  $("cap-revert").addEventListener("click", () => { if (S.capOrig !== null) { $("caption").value = S.capOrig; renderCapState(); } });
+  $("cap-reroll").addEventListener("click", () => { $("magic-seed").value = Math.floor(Math.random() * 2 ** 31); $("magic-preview").click(); });
+  function capHist() { return store.get("rmbi.capHist", []); }
+  function saveCapHist() {
+    const v = $("caption").value.trim(); if (!v) return;
+    const h = capHist().filter((x) => x.c !== v); h.unshift({ c: v, p: $("prompt").value.slice(0, 60), at: Date.now() });
+    store.set("rmbi.capHist", h.slice(0, 10)); renderCapHist();
+  }
+  function renderCapHist() {
+    const h = capHist();
+    $("cap-hist").innerHTML = `<option value="">🕘 ${esc(t("capRecent"))} (${h.length})</option>` + h.map((x, i) => `<option value="${i}">${esc(new Date(x.at).toLocaleTimeString().slice(0, 5) + " · " + (x.p || x.c.slice(0, 40)))}</option>`).join("");
+  }
+  $("cap-hist").addEventListener("change", () => {
+    const x = capHist()[+$("cap-hist").value]; if (x) { $("caption").value = x.c; $("caption-box").hidden = false; renderCapState(); }
+    $("cap-hist").value = "";
+  });
+  function setCaption(txt, fromMagic) {
+    $("caption").value = txt; $("caption-box").hidden = false;
+    if (fromMagic) { S.capOrig = txt; S.capPrompt = $("prompt").value; saveCapHist(); }
+    renderCapState();
+  }
+  renderCapHist();
+
   // ------------------------------------------------------------------ boot
   async function boot() {
     try { S.app = await api("/api/state"); }
     catch (e) { toast(e.message, true); setTimeout(boot, 3000); return; }
-    $("video-fit").innerHTML = `<option value="">${esc(t("fitKeep"))}</option>` + (S.app.video_fits || []).map((f) => `<option>${esc(f)}</option>`).join("");
+    S.settings = S.app.settings || {};
     setMode(S.mode);
     $("prompt").value = store.get("rmbi.draft." + S.mode, "");
     applyLang();
+    renderVideoBtn();
     connect(); loadOutputs(); loadInputs();
     try { const js = await api("/api/jobs"); const live = js.jobs.find((j) => j.status === "running" || j.status === "queued"); if (live) watch(live); } catch (e) { /* */ }
   }

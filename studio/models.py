@@ -30,4 +30,12 @@ def status(reg: dict, local_models_dir: str | None = None, lang: str = "th") -> 
             need = list(((reg["presets"].get(parent) or {}).get("models") or {}).values())
         missing = [files[fk]["file"] for fk in need if fk in out_files and not out_files[fk]["ready"]]
         presets[pk] = {"ready": not missing, "missing": missing}
-    return {"files": out_files, "bundles": bundles, "presets": presets}
+    ups = {}
+    for uk, u in (reg.get("upscalers") or {}).items():
+        if not u.get("workflow"):
+            continue
+        need = list((u.get("models") or {}).values())
+        missing = [files[fk]["file"] for fk in need if fk in out_files and not out_files[fk]["ready"]]
+        where = [out_files[fk]["drive"] for fk in need if fk in out_files and out_files[fk]["drive"]]
+        ups[uk] = {"ready": not missing, "missing": missing, "path": where[0] if where else None}
+    return {"files": out_files, "bundles": bundles, "presets": presets, "upscalers": ups}
