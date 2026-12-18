@@ -54,6 +54,7 @@ class FakeComfy:
         self.sockets: list[web.WebSocketResponse] = []
         self.errors: list[str] = []
         self.counter = 0
+        self.frees = 0
 
     def app(self) -> web.Application:
         app = web.Application()
@@ -62,11 +63,15 @@ class FakeComfy:
             {r.match_info["pid"]: self.history[r.match_info["pid"]]} if r.match_info["pid"] in self.history else {}))
         app.router.add_get("/queue", lambda r: web.json_response({"queue_running": [], "queue_pending": []}))
         app.router.add_post("/interrupt", lambda r: web.json_response({}))
-        app.router.add_post("/free", lambda r: web.json_response({}))
+        app.router.add_post("/free", self.free)
         app.router.add_get("/ws", self.ws)
         app.router.add_get("/system_stats", lambda r: web.json_response({"system": {"comfyui_version": "0.48.0"}}))
         app.router.add_get("/models/{folder}", lambda r: web.json_response([]))
         return app
+
+    async def free(self, request):
+        self.frees += 1
+        return web.json_response({})
 
     async def ws(self, request):
         ws = web.WebSocketResponse()
@@ -108,8 +113,12 @@ class FakeComfy:
                 with Image.open(os.path.join(self.inp, n["inputs"]["image"])) as im:
                     size = im.size
         for nid, n in pr.items():
+            if n["class_type"] == "ImageScaleBy":        # Upscale: โมเดล 4x แล้วย่อด้วย scale_by
+                k = 4 * n["inputs"]["scale_by"]
+                size = (round(size[0] * k), round(size[1] * k))
+        for nid, n in pr.items():
             await self.emit("executing", {"node": nid, "prompt_id": pid})
-            if n["class_type"] == "SamplerCustomAdvanced":
+            if n["class_type"] in ("SamplerCustomAdvanced", "ImageUpscaleWithModel"):
                 for s in range(1, 4):
                     await self.emit("progress", {"value": s, "max": 3, "prompt_id": pid, "node": nid})
                     await asyncio.sleep(0.01)
@@ -156,8 +165,14 @@ async def main():
             os.makedirs(os.path.join(shared, f["folder"]), exist_ok=True)
             with open(os.path.join(shared, f["folder"], f["file"]), "w") as fh:
                 fh.write("x")
+        # 4x-UltraSharp อยู่ในโฟลเดอร์โมเดลของ Video Studio (ใช้ร่วม ไม่โหลดซ้ำ)
+        video_models = os.path.join(tmp, "ComfyUI", "RMB_Video_Source", "models")
+        os.makedirs(os.path.join(video_models, "upscale_models"))
+        with open(os.path.join(video_models, "upscale_models", "4x-UltraSharp.safetensors"), "w") as fh:
+            fh.write("x")
         with open(os.path.join(work, "models_registry.local.yaml"), "w") as fh:
-            json.dump({"storage": {"search_paths": [{"key": "rmb_shared", "path": shared, "writable": True}],
+            json.dump({"storage": {"search_paths": [{"key": "rmb_shared", "path": shared, "writable": True},
+                                                    {"key": "rmb_video", "path": video_models, "writable": False}],
                                    "download_to": "rmb_shared"},
                        "bridge": {"video_dest": os.path.join(video_refmods, "from_image")}}, fh)
         os.environ["RMB_CU_LEDGER"] = os.path.join(tmp, "ledger.json")
@@ -171,7 +186,8 @@ async def main():
         args = server.parse_args(["--work-dir", work, "--repo-dir", ROOT, "--comfy-url", f"http://127.0.0.1:{cport}",
                                   "--input-dir", inp, "--output-dir", out, "--local-models-dir", os.path.join(tmp, "local"),
                                   "--comfy-log", os.path.join(tmp, "comfy.log"), "--port", str(sport)])
-        srun = web.AppRunner(server.make_app(args))
+        app = server.make_app(args)
+        srun = web.AppRunner(app)
         await srun.setup()
         await web.TCPSite(srun, "127.0.0.1", sport).start()
         base = f"http://127.0.0.1:{sport}"
@@ -290,6 +306,160 @@ async def main():
             async with s.get(f"{base}/api/outputs") as r:
                 assert len((await r.json())["files"]) == 4
             print("ok outputs / video bridge")
+
+            # ---- job log + step line (prep → magic → load → render → save)
+            async with s.get(f"{base}/api/jobs") as r:
+                jobs = (await r.json())["jobs"]
+            t2i = next(x for x in jobs if x["mode"] == "generate")
+            assert t2i["progress"]["pct"] == 100.0, t2i["progress"]
+            st = t2i["progress"]["stages"]
+            assert st.get("render") == "done" and st.get("save") == "done" and st.get("load") in ("done", "cached"), st
+            assert any("เริ่ม" in l for l in t2i["log"]) and any("✅" in l for l in t2i["log"]), t2i["log"]
+            assert any("💾" in l for l in t2i["log"])
+            print("ok step line / job log")
+
+            # ---- 📤 ส่งเข้า RMB Video ด้วย @tag: ชื่อซ้ำ → 409 → แทนที่ / เติม timestamp + ป้าย "ส่งเข้า Video แล้ว"
+            async with s.post(f"{base}/api/send-to-video", json={"file": f0, "tag": "@Alice Red!"}) as r:
+                tv = await r.json()
+                assert r.status == 200, tv
+            assert tv["name"] == "Alice_Red.png" and tv["mention"] == "@Alice_Red", tv
+            assert tv["refmods_name"] == "from_image/Alice_Red.png"
+            async with s.post(f"{base}/api/send-to-video", json={"file": files[1]["file"], "tag": "alice_red"}) as r:
+                ex = await r.json()
+                assert r.status == 409 and ex["exists"], ex
+            async with s.post(f"{base}/api/send-to-video", json={"file": files[1]["file"], "tag": "Alice_Red",
+                                                                 "on_exists": "stamp"}) as r:
+                st2 = await r.json()
+            assert st2["name"].startswith("Alice_Red_") and st2["name"] != "Alice_Red.png", st2
+            async with s.post(f"{base}/api/send-to-video", json={"file": files[1]["file"], "tag": "Alice_Red",
+                                                                 "on_exists": "replace"}) as r:
+                rp = await r.json()
+            assert rp["name"] == "Alice_Red.png"
+            fi = os.path.join(video_refmods, "from_image")
+            assert sorted(x for x in os.listdir(fi) if x.lower().startswith("alice_red.")) == ["Alice_Red.json", "Alice_Red.png"]
+            async with s.get(f"{base}/api/outputs") as r:
+                lst = {x["file"]: x for x in (await r.json())["files"]}
+            assert lst[f0]["sent"] and lst[f0]["sent"][0]["mention"] == "@Alice_Red", lst[f0]
+            async with s.post(f"{base}/api/send-to-video", json={"file": "../../x.png"}) as r:
+                assert r.status == 404
+            print("ok send @tag")
+
+            # ---- ✨ Upscale (โมเดลจากโฟลเดอร์ของ Video Studio) → ล้าง VRAM ก่อน → ส่งเข้า Video ต่อทันที
+            async with s.get(f"{base}/api/state") as r:
+                st = await r.json()
+            up = {u["key"]: u for u in st["upscalers"]}["ultrasharp"]
+            assert up["ready"] and up["shared"], up
+            frees = fake.frees
+            src_up = files[1]["file"]
+            async with s.post(f"{base}/api/upscale", json={"files": [src_up], "upscaler": "ultrasharp", "factor": 2,
+                                                           "then_send": {"tag": "hero"}}) as r:
+                uj = await r.json()
+                assert r.status == 200, uj
+            j = await wait_job(s, base, uj["id"])
+            assert j["status"] == "done", j
+            assert fake.frees == frees + 1, "ต้องเรียก /free ก่อนอัพสเกลเพราะงาน Ideogram เพิ่งเสร็จ"
+            pr = list(fake.prompts.values())[-1]
+            cls = sorted(n["class_type"] for n in pr.values())
+            assert cls == ["ImageScaleBy", "ImageUpscaleWithModel", "LoadImage", "SaveImage", "UpscaleModelLoader"], cls
+            assert next(n for n in pr.values() if n["class_type"] == "ImageScaleBy")["inputs"]["scale_by"] == 0.5
+            assert next(n for n in pr.values() if n["class_type"] == "UpscaleModelLoader")["inputs"]["model_name"] == \
+                "4x-UltraSharp.safetensors"
+            v = j["variants"][0]
+            assert v["size"] == [lst[src_up]["size"][0] * 2, lst[src_up]["size"][1] * 2], (v, lst[src_up])
+            assert "_UP-x2_UltraSharp" in v["file"], v["file"]
+            assert v["sent"]["name"] == "hero.png", v.get("sent")
+            assert os.path.isfile(os.path.join(fi, "hero.png"))
+            assert not os.listdir(os.path.join(inp, "upscale_src")), "ไฟล์ชั่วคราวใน inputs ต้องถูกลบ"
+            meta = json.load(open(os.path.join(out, os.path.splitext(v["file"])[0] + ".json")))
+            assert meta["mode"] == "upscale" and meta["upscaled_from"] == src_up and meta["sent_to_video"], meta
+            assert any("🧹" in l for l in j["log"]) and any("📤" in l for l in j["log"]), j["log"]
+            async with s.post(f"{base}/api/upscale", json={"files": ["nope.png"]}) as r:
+                assert r.status == 400
+            async with s.post(f"{base}/api/upscale", json={"files": [src_up], "factor": 3}) as r:
+                assert r.status == 400
+            print("ok upscale + handoff")
+
+            # ---- 🧹 /free: ห้ามระหว่างเรนเดอร์
+            app["ctx"].jobs.current = "busy"
+            async with s.post(f"{base}/api/free") as r:
+                assert r.status == 409
+            app["ctx"].jobs.current = None
+            async with s.post(f"{base}/api/free") as r:
+                assert r.status == 200 and (await r.json())["ok"]
+            print("ok free vram")
+
+            # ---- 🗑 ลบ 2 แบบ: hide (ไฟล์ยังอยู่) / drive (ลบถาวร เฉพาะใต้ outputs/)
+            async with s.get(f"{base}/api/outputs") as r:
+                lst = (await r.json())["files"]
+            hide_f, del_f = lst[0]["file"], lst[1]["file"]
+            async with s.post(f"{base}/api/delete", json={"file": hide_f, "mode": "hide"}) as r:
+                assert r.status == 200, await r.text()
+            assert os.path.isfile(os.path.join(out, hide_f))
+            async with s.post(f"{base}/api/delete", json={"file": del_f, "mode": "drive"}) as r:
+                d = await r.json()
+                assert r.status == 200 and d["deleted"] == [del_f], d
+            assert not os.path.exists(os.path.join(out, del_f))
+            assert not os.path.exists(os.path.join(out, os.path.splitext(del_f)[0] + ".json"))
+            async with s.get(f"{base}/api/outputs") as r:
+                names = [x["file"] for x in (await r.json())["files"]]
+            assert hide_f not in names and del_f not in names and len(names) == len(lst) - 2
+            outside = os.path.join(work, "favorites.json")
+            for bad in ("../favorites.json", "../../RMB_Video_Source/refmods/from_image/hero.png", ".trash/x.png",
+                        "/etc/passwd", ""):
+                async with s.post(f"{base}/api/delete", json={"file": bad, "mode": "drive"}) as r:
+                    assert r.status in (400, 404), (bad, r.status)
+            assert os.path.isfile(outside) and os.path.isfile(os.path.join(fi, "hero.png"))
+            async with s.post(f"{base}/api/delete", json={"file": hide_f, "mode": "nuke"}) as r:
+                assert r.status == 400
+            # การ์ดประวัติ: งานที่ยังทำอยู่ลบไม่ได้ · hide ซ่อนการ์ด · drive ลบทุกภาพของงาน
+            chain_job = next(x for x in jobs if (x["request"].get("chain") or []))
+            app["ctx"].jobs.jobs[chain_job["id"]]["status"] = "running"
+            async with s.post(f"{base}/api/delete", json={"job_id": chain_job["id"], "mode": "hide"}) as r:
+                assert r.status == 409
+            app["ctx"].jobs.jobs[chain_job["id"]]["status"] = "done"
+            async with s.post(f"{base}/api/delete", json={"job_id": chain_job["id"], "mode": "drive"}) as r:
+                d = await r.json()
+                assert r.status == 200, d
+            for v in chain_job["variants"]:
+                if v["file"] != del_f:
+                    assert v["file"] in d["deleted"] and not os.path.exists(os.path.join(out, v["file"]))
+            async with s.get(f"{base}/api/jobs") as r:
+                assert chain_job["id"] not in [x["id"] for x in (await r.json())["jobs"]]
+            hidden = json.load(open(os.path.join(work, "hidden_history.json")))
+            assert hide_f in hidden["files"] and chain_job["id"] in hidden["jobs"]
+            async with s.post(f"{base}/api/unhide") as r:
+                assert (await r.json())["restored"] >= 2
+            async with s.get(f"{base}/api/outputs") as r:
+                assert hide_f in [x["file"] for x in (await r.json())["files"]]
+            print("ok 2-step delete")
+
+            # ---- settings (RMB Video URL)
+            async with s.post(f"{base}/api/settings", json={"video_url": "javascript:alert(1)"}) as r:
+                assert r.status == 400
+            async with s.post(f"{base}/api/settings", json={"video_url": "https://abc.trycloudflare.com", "auto_free": True,
+                                                            "handoff_fit": "16:9"}) as r:
+                cfg = await r.json()
+            assert cfg["video_url"] == "https://abc.trycloudflare.com" and cfg["auto_free"] and cfg["handoff_fit"] == "16:9"
+            async with s.get(f"{base}/api/state") as r:
+                assert (await r.json())["settings"]["video_url"] == "https://abc.trycloudflare.com"
+            frees = fake.frees
+            async with s.post(f"{base}/api/jobs", json={"preset": "ideogram46_t2i", "prompt": "auto free"}) as r:
+                jf = await r.json()
+            await wait_job(s, base, jf["id"])
+            await asyncio.sleep(0.3)
+            assert fake.frees == frees + 1, "ตั้ง auto_free แล้วต้องล้าง VRAM หลังงานเสร็จ"
+            print("ok settings")
+
+            # ---- สถานะจริง: Gemini ปิด (ไม่มีคีย์) = off, ComfyUI online, log ของ Studio มี 🧹 / 📤
+            async with s.get(f"{base}/api/system-status") as r:
+                ss = await r.json()
+            assert ss["gemini"]["state"] == "off" and ss["comfy"]["online"] and ss["busy"] is False
+            async with s.get(f"{base}/api/logs?src=studio&since=0&limit=2000") as r:
+                lg = (await r.json())["lines"]
+            assert any("🧹" in l[3] for l in lg) and any("📤" in l[3] for l in lg)
+            async with s.get(f"{base}/api/logs?since=x") as r:
+                assert r.status == 400
+            print("ok status")
 
             # ---- validation errors
             async with s.post(f"{base}/api/jobs", json={"preset": "ideogram46_edit", "prompt": "x"}) as r:

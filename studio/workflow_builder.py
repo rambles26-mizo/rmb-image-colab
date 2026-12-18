@@ -217,3 +217,21 @@ def build_magic_preview(wf_template: dict, preset: dict, files: dict, req: dict)
     wf = prune_unused(wf)
     check_links(wf)
     return wf
+
+
+def build_upscale(wf_template: dict, upscaler: dict, files: dict, req: dict) -> dict:
+    """✨ Upscale Image: req = {source (ชื่อไฟล์ใน input dir), factor (2|4), prefix}
+    โมเดลขยาย ×scale เสมอ แล้ว RMB:scale ย่อกลับให้ได้ factor ที่เลือก (×2 จาก 4x = 0.5)"""
+    if not req.get("source"):
+        raise BuildError("Upscale ต้องมีภาพต้นฉบับ")
+    wf = copy.deepcopy(wf_template)
+    set_models(wf, upscaler.get("models") or {}, files)
+    wf[find(wf, "source")]["inputs"]["image"] = req["source"]
+    scale = float(upscaler.get("scale", 4))
+    factor = float(req.get("factor") or upscaler.get("default_factor", 2))
+    wf[find(wf, "scale")]["inputs"]["scale_by"] = round(factor / scale, 4)
+    if req.get("prefix"):
+        wf[find(wf, "save")]["inputs"]["filename_prefix"] = req["prefix"]
+    wf = prune_unused(wf)
+    check_links(wf)
+    return wf

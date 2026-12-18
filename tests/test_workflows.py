@@ -168,3 +168,20 @@ if __name__ == "__main__":
         if name.startswith("test_"):
             fn()
             print("ok", name)
+
+
+def test_upscale_x2_x4():
+    u = regmod.upscalers(REG)["ultrasharp"]
+    for factor, scale_by in ((2, 0.5), (4, 1.0)):
+        pr = wb.build_upscale(WF[u["workflow"]], u, FILES, {"source": "upscale_src/a.png", "factor": factor,
+                                                            "prefix": "2026-12-17/a_UP-x2_UltraSharp"})
+        assert check_prompt(pr) == []
+        assert one(pr, "ImageScaleBy")["inputs"]["scale_by"] == scale_by
+        assert one(pr, "UpscaleModelLoader")["inputs"]["model_name"] == "4x-UltraSharp.safetensors"
+        assert one(pr, "LoadImage")["inputs"]["image"] == "upscale_src/a.png"
+        assert one(pr, "SaveImage")["inputs"]["filename_prefix"] == "2026-12-17/a_UP-x2_UltraSharp"
+    try:
+        wb.build_upscale(WF[u["workflow"]], u, FILES, {"factor": 2})
+        raise AssertionError("ต้อง error เมื่อไม่มีภาพ")
+    except wb.BuildError:
+        pass

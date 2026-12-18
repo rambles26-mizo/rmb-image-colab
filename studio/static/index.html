@@ -34,29 +34,30 @@
     </button>
 
     <div class="hud">
-      <div class="sdots">
+      <div class="sdots" role="group" aria-label="Connections">
         <span class="sdot" id="sd-drive" data-state="off" tabindex="0" title="Google Drive"><i class="dot"></i><span>Drive</span></span>
         <span class="sdot" id="sd-comfy" data-state="off" tabindex="0" title="ComfyUI"><i class="dot"></i><span>ComfyUI</span></span>
-        <span class="sdot" id="sd-hf" data-state="off" tabindex="0" title="Hugging Face"><i class="dot"></i><span>HF</span></span>
         <span class="sdot" id="sd-gpu" data-state="off" tabindex="0" title="GPU"><i class="dot"></i><span id="sd-gpu-name">GPU</span></span>
+        <span class="sdot" id="sd-gemini" data-state="off" tabindex="0" title="Gemini"><i class="dot"></i><span>Gemini</span></span>
+        <span class="sdot sdot-minor" id="sd-hf" data-state="off" tabindex="0" title="Hugging Face"><i class="dot"></i><span>HF</span></span>
+      </div>
+      <div class="memhud mono" id="memhud" tabindex="0">
+        <span class="mh"><b>RAM</b><span class="mh-bar"><i id="mh-ram-bar"></i></span><span id="mh-ram">–</span></span>
+        <span class="mh"><b>VRAM</b><span class="mh-bar"><i id="mh-vram-bar"></i></span><span id="mh-vram">–</span></span>
+        <button class="mh-free" id="mh-free" type="button" data-i18n-title="freeVramTip" title="Free VRAM">🧹 <span data-i18n="freeVramShort">เคลียร์ VRAM</span></button>
       </div>
       <span class="ticker idle mono" id="ticker"><b id="tk-val">idle</b></span>
       <button class="cu-badge mono" id="cu-badge" type="button" title="Compute Units">⚡ <b id="cu-val">---.--</b> <small>CU</small> <small class="cu-rate" id="cu-rate"></small></button>
     </div>
 
     <div class="top-actions">
-      <div class="switch2" id="lang-switch" role="radiogroup" aria-label="Language">
-        <button type="button" data-lang="th" role="radio">TH</button>
-        <button type="button" data-lang="en" role="radio">EN</button>
-      </div>
-      <div class="switch2" id="theme-switch" role="radiogroup" aria-label="Theme">
-        <button type="button" data-theme-set="punk" role="radio">Punk</button>
-        <button type="button" data-theme-set="light" role="radio">Light</button>
-      </div>
-      <button class="btn btn-ghost" id="monitor-btn" type="button" aria-controls="monitor" aria-expanded="false">
-        <span class="led led-mini" id="monitor-led"></span><span data-i18n="monitor">Monitor &amp; Log</span>
+      <button class="btn btn-sm btn-video" id="open-video" type="button" data-i18n-title="openVideoTip" title="RMB Video">🎬 <span>RMB Video</span></button>
+      <button class="btn btn-sm btn-ghost" id="monitor-btn" type="button" aria-controls="monitor" aria-expanded="false">
+        <span class="led led-mini" id="monitor-led"></span>📜 <span data-i18n="liveLog">Live Log</span><i class="err-dot" id="log-dot" hidden></i>
       </button>
+      <button class="btn btn-sm btn-ghost" id="settings-btn" type="button" data-i18n-title="settings" title="Settings" aria-label="Settings">⚙</button>
     </div>
+    <div class="topprog" id="topprog" hidden><i id="topprog-fill"></i></div>
   </header>
 
   <!-- ======================= STUDIO ======================= -->
@@ -69,6 +70,7 @@
           <button type="button" data-mode="edit"><span data-i18n="modeEdit">Precise Edit</span> <kbd>Alt+2</kbd></button>
         </div>
         <div class="preset-row">
+          <i class="cdot" data-cd="model"></i>
           <select id="preset" aria-label="Preset"></select>
           <span class="badge" id="preset-ready"></span>
         </div>
@@ -77,7 +79,7 @@
         <!-- ---------- Precise Edit: image 1–5 ---------- -->
         <div class="group" id="refs-group" hidden>
           <div class="row-between">
-            <span class="label" data-i18n="refsTitle">Images (image 1 = the picture being edited)</span>
+            <span class="label"><i class="cdot" data-cd="refs"></i><span data-i18n="refsTitle">Images (image 1 = the picture being edited)</span></span>
             <button class="btn btn-sm btn-ghost" type="button" id="refs-clear" data-i18n="clear">Clear</button>
           </div>
           <div class="slots" id="slots"></div>
@@ -91,7 +93,7 @@
         <!-- ---------- Prompt ---------- -->
         <div class="group">
           <div class="row-between">
-            <label class="label" for="prompt" id="prompt-label" data-i18n="prompt">Prompt</label>
+            <span class="label"><i class="cdot" data-cd="prompt"></i><label for="prompt" id="prompt-label" data-i18n="prompt">Prompt</label></span>
             <div class="row gap6">
               <button class="btn btn-sm" type="button" id="ai-enhance" data-i18n="enhance">TH → EN prompt</button>
             </div>
@@ -106,20 +108,33 @@
         <!-- ---------- Magic Prompt ---------- -->
         <div class="group magic">
           <div class="row-between">
-            <label class="check"><input type="checkbox" id="magic"> <b data-i18n="magic">Magic Prompt</b></label>
+            <label class="check"><i class="cdot" data-cd="magic"></i><input type="checkbox" id="magic"> <b data-i18n="magic">Magic Prompt</b></label>
             <button class="btn btn-sm" type="button" id="magic-preview" data-i18n="magicPreview">Preview caption</button>
           </div>
           <p class="hint" data-i18n="magicHint">Qwen3-VL rewrites your prompt into the JSON caption the model was trained on. Preview it, edit it, then render with exactly that text.</p>
           <div class="group" id="caption-box" hidden>
             <div class="row-between"><span class="label" data-i18n="caption">Caption to render (edited)</span>
               <button class="btn btn-sm btn-ghost" type="button" id="caption-drop" data-i18n="discard">Discard</button></div>
-            <textarea id="caption" rows="6" spellcheck="false" class="mono small"></textarea>
+            <div class="cap-tools">
+              <span class="cap-state mono" id="cap-state"></span>
+              <button class="btn btn-sm" type="button" id="cap-format" data-i18n-title="capFormatTip" title="Format">{ } <span data-i18n="capFormat">จัดรูป</span></button>
+              <button class="btn btn-sm" type="button" id="cap-compact" data-i18n-title="capCompactTip" title="Compact">⇥ <span data-i18n="capCompact">บรรทัดเดียว</span></button>
+              <button class="btn btn-sm" type="button" id="cap-revert" data-i18n-title="capRevertTip" title="Revert">↺</button>
+              <button class="btn btn-sm" type="button" id="cap-reroll" data-i18n-title="capRerollTip" title="New Magic seed">🎲</button>
+              <select id="cap-hist" class="cap-hist" aria-label="Recent captions"></select>
+            </div>
+            <p class="cap-stale" id="cap-stale" hidden data-i18n="capStale">Prompt changed after this caption was written. Press 🎲 or Preview again to refresh it.</p>
+            <textarea id="caption" rows="8" spellcheck="false" class="mono small"></textarea>
+            <details class="cap-fields-box" id="cap-fields-box" hidden>
+              <summary data-i18n="capFields">แก้ทีละช่อง (JSON)</summary>
+              <div class="cap-fields" id="cap-fields"></div>
+            </details>
           </div>
         </div>
 
         <!-- ---------- Size / batch ---------- -->
         <div class="grid2" id="size-group">
-          <div class="field"><label class="label" for="aspect" data-i18n="aspect">Aspect</label><select id="aspect"></select></div>
+          <div class="field"><span class="label"><i class="cdot" data-cd="size"></i><label for="aspect" data-i18n="aspect">Aspect</label></span><select id="aspect"></select></div>
           <div class="field"><label class="label" data-i18n="megapixels">Size</label><div class="seg" id="mp-seg"></div></div>
         </div>
         <div class="grid2">
@@ -155,8 +170,10 @@
           <p class="hint mono small" id="sched-info"></p>
         </details>
 
-        <div class="guard" id="guard"><span class="led led-mini" id="guard-led"></span><span id="guard-text">…</span></div>
-        <button class="btn btn-primary btn-xl" id="generate" type="button"><span data-i18n="generate">GENERATE</span> <kbd>Ctrl+Enter</kbd></button>
+        <div class="gen-dock" id="gen-dock">
+          <div class="guard" id="guard"><span class="led led-mini" id="guard-led"></span><span id="guard-text">…</span></div>
+          <button class="btn btn-primary btn-xl" id="generate" type="button"><span data-i18n="generate">GENERATE</span> <kbd>Ctrl+Enter</kbd></button>
+        </div>
       </div>
     </section>
 
@@ -164,7 +181,7 @@
     <section class="col col-canvas" aria-label="Canvas">
       <div class="card canvas-card">
         <div class="row-between">
-          <div class="variants" id="variants"></div>
+          <div class="row gap6"><i class="cdot" data-cd="output"></i><b class="card-t" data-i18n="result">Result</b><div class="variants" id="variants"></div></div>
           <div class="seg seg-sm" id="cmp-mode">
             <button type="button" data-cmp="single" class="on" data-i18n="cmpSingle">Result</button>
             <button type="button" data-cmp="slider" data-i18n="cmpSlider">Before/After</button>
@@ -172,6 +189,17 @@
             <button type="button" data-cmp="diff" data-i18n="cmpDiff">Diff</button>
             <button type="button" data-cmp="grid" data-i18n="cmpGrid">A/B grid</button>
           </div>
+        </div>
+        <div class="stepline" id="stepline" hidden aria-live="polite">
+          <ol class="steps" id="steps-ol">
+            <li data-st="prep"><i></i><span data-i18n="stPrep">Prepare / Magic Prompt</span></li>
+            <li data-st="load"><i></i><span data-i18n="stLoad">Load models</span></li>
+            <li data-st="render"><i></i><span><span data-i18n="stRender">Render</span> <b class="mono" id="st-steps"></b></span></li>
+            <li data-st="save"><i></i><span data-i18n="stSave">Save image</span></li>
+          </ol>
+          <div class="sl-bar"><i id="sl-fill"></i></div>
+          <div class="sl-meta mono small"><span id="sl-text"></span><span id="sl-time"></span></div>
+          <details class="sl-log" id="sl-log"><summary><span data-i18n="jobLog">Live Log of this job</span> <span class="mono small muted" id="sl-last"></span></summary><pre class="log mono" id="sl-log-pre"></pre></details>
         </div>
         <div class="stage" id="stage" tabindex="0">
           <div class="stage-empty" id="stage-empty"><b data-i18n="emptyTitle">No image yet</b><span data-i18n="emptyHint">Write a prompt and press GENERATE. Results are saved to Drive right away.</span></div>
@@ -192,22 +220,26 @@
         <div class="actions" id="actions">
           <button class="btn" type="button" id="act-reuse" disabled data-i18n="reuse">Reuse</button>
           <button class="btn" type="button" id="act-edit" disabled data-i18n="editThis">Edit this</button>
-          <button class="btn btn-lime" type="button" id="act-video" disabled data-i18n="sendVideo">Send to Video Studio</button>
-          <select id="video-fit" aria-label="Fit"><option value="" data-i18n="fitKeep">keep size</option></select>
+          <button class="btn" type="button" id="act-up" disabled>✨ <span data-i18n="upscale">Upscale</span></button>
+          <button class="btn btn-lime" type="button" id="act-video" disabled>📤 <span data-i18n="sendVideo">ส่งเข้า RMB Video</span></button>
           <a class="btn" id="act-dl" aria-disabled="true" data-i18n="download">Download</a>
           <button class="btn btn-ghost" type="button" id="act-fav" disabled title="Favorite">☆</button>
+          <button class="btn btn-ghost btn-del" type="button" id="act-del" disabled data-i18n-title="delete" title="Delete">🗑</button>
           <button class="btn btn-ghost" type="button" id="act-cancel" hidden data-i18n="cancel">Cancel</button>
         </div>
+        <div class="row gap6" id="sent-row" hidden><span class="sent-badge" id="sent-badge"></span></div>
         <details class="caption-out" id="caption-out" hidden><summary data-i18n="usedCaption">Caption used</summary><pre class="mono small" id="caption-text"></pre></details>
         <p class="hint mono small" id="meta-line"></p>
       </div>
 
       <div class="card">
         <div class="row-between">
-          <h2 data-i18n="library">Library</h2>
+          <h2><i class="cdot" data-cd="library"></i><span data-i18n="library">Library</span></h2>
           <div class="seg seg-sm" id="lib-filter">
             <button type="button" data-f="all" class="on" data-i18n="all">All</button>
             <button type="button" data-f="fav">★</button>
+            <button type="button" data-f="up">✨</button>
+            <button type="button" data-f="sent">📤</button>
             <button type="button" data-f="inputs" data-i18n="inputs">Inputs</button>
           </div>
         </div>
@@ -231,7 +263,8 @@
       <p class="hint" data-i18n="modelsHint">Missing files: run step 3 of the notebook (needs HF_TOKEN in Colab Secrets and Agree on the model page).</p>
     </div>
     <div class="card">
-      <h2 data-i18n="queue">Queue &amp; history</h2>
+      <div class="row-between"><h2 data-i18n="queue">Queue &amp; history</h2>
+        <button class="btn btn-sm btn-ghost" type="button" id="unhide" data-i18n="unhide">Show hidden items</button></div>
       <div class="scroll"><table class="tbl" id="jobs-tbl"></table></div>
     </div>
   </main>
@@ -239,14 +272,16 @@
   <!-- ======================= MONITOR DRAWER ======================= -->
   <aside class="drawer" id="monitor" hidden aria-label="Monitor & Log">
     <div class="drawer-head">
-      <b data-i18n="monitor">Monitor &amp; Log</b>
+      <b>📜 <span data-i18n="liveLog">Live Log</span></b>
       <div class="seg seg-sm" id="log-filter">
         <button type="button" data-l="all" class="on">All</button><button type="button" data-l="warn">Warn</button><button type="button" data-l="error">Error</button>
       </div>
       <div class="seg seg-sm" id="log-src">
-        <button type="button" data-s="all" class="on">All</button><button type="button" data-s="studio">Studio</button><button type="button" data-s="comfy">ComfyUI</button>
+        <button type="button" data-s="all" class="on">All</button><button type="button" data-s="comfy">ComfyUI</button><button type="button" data-s="studio">Server</button><button type="button" data-s="job" data-i18n="logJob">Job</button>
       </div>
+      <button class="btn btn-sm" type="button" id="log-follow" aria-pressed="true">⤓</button>
       <button class="btn btn-sm" type="button" id="log-copy" data-i18n="copy">Copy</button>
+      <button class="btn btn-sm" type="button" id="log-clear" data-i18n="clearScreen">Clear</button>
       <button class="btn btn-sm" type="button" id="log-diag" data-i18n="diagnose">AI Diagnose</button>
       <button class="btn btn-sm" type="button" id="free-vram" data-i18n="freeVram">Free VRAM</button>
       <button class="btn btn-sm btn-ghost" type="button" id="monitor-close" aria-label="Close">✕</button>
@@ -255,6 +290,25 @@
     <pre class="log mono" id="log"></pre>
     <pre class="diag" id="diag" hidden></pre>
   </aside>
+
+  <div id="prefs-holder" hidden><div class="prefs" id="prefs">
+      <div class="switch2" id="lang-switch" role="radiogroup" aria-label="Language">
+        <button type="button" data-lang="th" role="radio">TH</button>
+        <button type="button" data-lang="en" role="radio">EN</button>
+      </div>
+      <div class="switch2" id="theme-switch" role="radiogroup" aria-label="Theme">
+        <button type="button" data-theme-set="punk" role="radio">Punk</button>
+        <button type="button" data-theme-set="light" role="radio">Light</button>
+      </div>
+  </div></div>
+
+  <div class="modal-bg" id="modal-bg" hidden>
+    <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head"><b id="modal-title"></b><button class="btn btn-sm btn-ghost" type="button" id="modal-x" aria-label="Close">✕</button></div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <input type="file" id="file-pick" accept="image/*" multiple hidden>

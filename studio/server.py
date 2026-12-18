@@ -41,11 +41,13 @@ from stats import Stats  # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
-UI_VERSION = "1.0.0"
+UI_VERSION = "1.1.0"
 DEFAULT_WORK_DIR = "/content/drive/MyDrive/ComfyUI/RMB_Image_Source"
 HF_STATUS_FILE = os.environ.get("RMB_HF_STATUS", "/content/rmb_image_hf_status.json")
 UPLOAD_SUB = "uploads"
 TRASH = ".trash"
+SETTINGS_DEFAULT = {"video_url": "", "auto_free": False, "handoff_fit": "", "upscale_factor": 2}
+URL_RE = re.compile(r"^https?://[^\s<>\"']{3,500}$")
 
 
 # ======================================================================= logs
@@ -126,6 +128,100 @@ class Ctx:
         self._models_cache = (0.0, None)
         self._wf_cache: dict[str, tuple[float, dict]] = {}
         self.git = self._git()
+        self.last_family: str | None = None       # family ของงานล่าสุด (ใช้ตัดสินใจล้าง VRAM ก่อนอัพสเกล)
+        self.settings_path = os.path.join(self.work_dir, "studio_settings.json")
+        self.settings = {**SETTINGS_DEFAULT, **_load_json(self.settings_path, {})}
+        self.hidden_path = os.path.join(self.work_dir, "hidden_history.json")
+        h = _load_json(self.hidden_path, {})
+        self.hidden = {"files": set(h.get("files") or []), "jobs": set(h.get("jobs") or [])}
+        self._file_lock = threading.Lock()
+
+    # ------------------------------------------------------------ settings / hidden (Drive)
+    def save_settings(self, patch: dict) -> dict:
+        s = dict(self.settings)
+        if "video_url" in patch:
+            url = str(patch.get("video_url") or "").strip()
+            if url and not URL_RE.match(url):
+                raise ValueError("URL ของ RMB Video ต้องขึ้นต้นด้วย http:// หรือ https://")
+            s["video_url"] = url
+        if "auto_free" in patch:
+            s["auto_free"] = bool(patch["auto_free"])
+        if "handoff_fit" in patch:
+            s["handoff_fit"] = patch["handoff_fit"] if patch["handoff_fit"] in bridge.VIDEO_SIZES else ""
+        if "upscale_factor" in patch:
+            s["upscale_factor"] = 4 if str(patch["upscale_factor"]) == "4" else 2
+        _write_json(self.settings_path, s)
+        self.settings = s
+        return s
+
+    def save_hidden(self):
+        _write_json(self.hidden_path, {"files": sorted(self.hidden["files"]), "jobs": sorted(self.hidden["jobs"])})
+
+    # ------------------------------------------------------------ output files (จำกัดใต้ outputs/ เท่านั้น)
+    def output_path(self, rel: str) -> str | None:
+        p = safe_join(self.output_dir, rel)
+        if not p or os.path.realpath(p) == os.path.realpath(self.output_dir):
+            return None
+        parts = os.path.relpath(p, self.output_dir).split(os.sep)
+        if any(x.startswith(".") for x in parts):          # ไม่แตะ .trash/ หรือไฟล์ซ่อน
+            return None
+        return p
+
+    def read_meta(self, rel: str) -> dict:
+        p = self.output_path(rel)
+        return _load_json(os.path.splitext(p)[0] + ".json", {}) if p else {}
+
+    def write_meta(self, rel: str, meta: dict) -> None:
+        p = self.output_path(rel)
+        if p:
+            try:
+                _write_json(os.path.splitext(p)[0] + ".json", meta, indent=1)
+            except OSError:
+                pass
+
+    def output_copy_to_input(self, rel: str, sub: str) -> str:
+        """คัดลอกไฟล์ใน outputs/ ไป input ของ ComfyUI แบบไม่ย่อ (ใช้กับ Upscale) คืนชื่อสำหรับ LoadImage"""
+        src = self.output_path(rel)
+        if not src or not os.path.isfile(src):
+            raise FileNotFoundError(rel)
+        import hashlib
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.splitext(os.path.basename(rel))[0])[:48] or "image"
+        name = f"{sub}/{stem}_{hashlib.sha1(rel.encode()).hexdigest()[:6]}{os.path.splitext(rel)[1].lower()}"
+        dst = os.path.join(self.input_dir, name)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst + ".part")
+        os.replace(dst + ".part", dst)
+        return name
+
+    def remove_input(self, name: str) -> None:
+        p = safe_join(self.input_dir, name)
+        if p and os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def handoff(self, rel: str, *, tag: str | None = None, fit: str | None = None, on_exists: str = "ask") -> dict:
+        """📤 ส่งเข้า RMB Video: คัดลอกไป RMB_Video_Source/refmods/from_image/ แล้วจำไว้ใน .json ข้างภาพ (ป้าย "ส่งเข้า Video แล้ว")"""
+        p = self.output_path(rel)
+        if not p or not os.path.isfile(p):
+            raise FileNotFoundError("ไม่พบไฟล์")
+        dest = (self.registry().get("bridge") or {}).get("video_dest")
+        if not dest:
+            raise ValueError("ไม่ได้ตั้ง bridge.video_dest ใน registry")
+        meta = dict(self.read_meta(rel))
+        meta.pop("sent_to_video", None)
+        meta["file"] = rel
+        res = bridge.send(p, dest, meta=meta, fit=fit, tag=tag, on_exists=on_exists)
+        with self._file_lock:
+            m = self.read_meta(rel)
+            sent = [x for x in (m.get("sent_to_video") or []) if x.get("name") != res["name"]]
+            sent.append({"name": res["name"], "refmods": res["refmods_name"], "mention": res["mention"],
+                         "fit": res["fit"], "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+            m["sent_to_video"] = sent[-10:]
+            self.write_meta(rel, m)
+        self.log_studio(f"📤 ส่งเข้า RMB Video {rel} → refmods/{res['refmods_name']} ({res['mention']})")
+        return res
 
     def log_studio(self, text: str):
         self.log.add(text, "studio")
@@ -228,6 +324,13 @@ def safe_join(base: str, rel: str) -> str | None:
     return p if p == b or p.startswith(b + os.sep) else None
 
 
+def _write_json(path: str, data, indent=None) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=indent)
+    os.replace(tmp, path)
+
+
 def J(data, status=200):
     return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, ensure_ascii=False))
 
@@ -255,7 +358,24 @@ def ui_state(ctx: Ctx) -> dict:
             "chips": reg.get("prompt_chips") or [], "edit_chips": reg.get("edit_chips") or [],
             "guard": reg.get("guard") or {}, "timing": ctx.stats.timing(), "models": ctx.models(),
             "gemini": ctx.gemini.status(), "hf": hf_status(), "bridge": bool((reg.get("bridge") or {}).get("video_dest")),
-            "video_fits": list(bridge.VIDEO_SIZES), "local_merged": bool(reg.get("_local_merged"))}
+            "video_dest": (reg.get("bridge") or {}).get("video_dest"),
+            "video_root_ok": os.path.isdir(bridge.video_root((reg.get("bridge") or {}).get("video_dest") or "/x/y/z")),
+            "video_fits": list(bridge.VIDEO_SIZES), "local_merged": bool(reg.get("_local_merged")),
+            "upscalers": upscaler_state(ctx), "settings": ctx.settings,
+            "drive_min_gb": (reg.get("guard") or {}).get("drive_min_gb", 3)}
+
+
+def upscaler_state(ctx: Ctx) -> list[dict]:
+    st = ctx.models().get("upscalers") or {}
+    out = []
+    for k, u in regmod.upscalers(ctx.registry()).items():
+        s = st.get(k) or {}
+        path = s.get("path") or ""
+        out.append({"key": k, "label": u.get("label"), "factors": u.get("factors"), "default_factor": u.get("default_factor"),
+                    "scale": u.get("scale"), "max_out_mp": u.get("max_out_mp", 36), "ready": bool(s.get("ready")),
+                    "missing": s.get("missing") or [], "free_before_gb": u.get("free_before_gb", 4),
+                    "shared": "RMB_Video_Source" in path, "where": path.split("/MyDrive/")[-1] if path else None})
+    return out
 
 
 def system_status(ctx: Ctx) -> dict:
@@ -267,14 +387,15 @@ def system_status(ctx: Ctx) -> dict:
             "gpu": snap["gpu"], "system": snap["system"], "drive": snap["drive"], "io": snap["io"],
             "uptime_s": snap["uptime_s"], "gpu_history": snap["gpu_history"][-30:],
             "job": cur, "queued": sum(1 for x in (j.jobs.values() if j else []) if x["status"] == "queued"),
-            "cu": cu_brief(ctx), "hf": hf_status(), "gemini": gemini_brief(ctx), "preview_seq": ctx.comfy.preview["seq"]}
+            "cu": cu_brief(ctx), "hf": hf_status(), "gemini": gemini_brief(ctx), "preview_seq": ctx.comfy.preview["seq"],
+            "busy": bool(j and j.current), "log_seq": ctx.log.seq}
 
 
 def gemini_brief(ctx: Ctx) -> dict:
     if not ctx.gemini.enabled:
         return {"state": "off"}
     h = ctx.gemini._health
-    return h[1] if h else {"state": "checking"}
+    return dict(h[1], at=round(h[0])) if h else {"state": "checking"}
 
 
 def cu_brief(ctx: Ctx) -> dict:
@@ -309,8 +430,12 @@ async def api_models(request):
 @routes.get("/api/logs")
 async def api_logs(request):
     ctx = request.app["ctx"]
-    seq = int(request.query.get("since", 0) or 0)
-    return J({"lines": ctx.log.since(seq, request.query.get("level", "all"))})
+    try:
+        seq = int(request.query.get("since", 0) or 0)
+        limit = max(1, min(3000, int(request.query.get("limit", 400) or 400)))
+    except ValueError:
+        return J({"error": "since/limit ต้องเป็นตัวเลข"}, 400)
+    return J({"lines": ctx.log.since(seq, request.query.get("level", "all"), limit), "seq": ctx.log.seq})
 
 
 # ======================================================================= inputs (image 1–5)
@@ -415,16 +540,23 @@ async def api_budget(request):
 
 # ======================================================================= outputs
 def _list_outputs(ctx: Ctx, limit: int) -> list[dict]:
-    items = _list_images(ctx.output_dir, limit)
+    items = [it for it in _list_images(ctx.output_dir, limit + len(ctx.hidden["files"]))
+             if it["name"] not in ctx.hidden["files"]][:limit]
     favs = set(_load_json(os.path.join(ctx.work_dir, "favorites.json"), []))
     out = []
     for it in items:
         p = os.path.join(ctx.output_dir, it["name"])
         meta = _load_json(os.path.splitext(p)[0] + ".json", {})
-        out.append({"file": it["name"], "mtime": it["mtime"], "fav": it["name"] in favs,
+        try:
+            size_mb = round(os.path.getsize(p) / 1048576, 2)
+        except OSError:
+            size_mb = None
+        out.append({"file": it["name"], "mtime": it["mtime"], "fav": it["name"] in favs, "size_mb": size_mb,
+                    "sent": (meta.get("sent_to_video") or [])[-1:] or None,
                     **{k: meta.get(k) for k in ("prompt", "caption", "seed", "mode", "size", "job", "variant",
                                                 "render_s", "preset", "source", "refs", "magic", "aspect",
-                                                "megapixels", "snapback", "magic_seed", "steps")}})
+                                                "megapixels", "snapback", "magic_seed", "steps", "upscaled_from",
+                                                "upscaler", "factor")}})
     return out
 
 
@@ -516,7 +648,8 @@ async def api_preview(request):
 # ======================================================================= jobs
 @routes.get("/api/jobs")
 async def api_jobs(request):
-    return J({"jobs": request.app["ctx"].jobs.list()})
+    ctx = request.app["ctx"]
+    return J({"jobs": [j for j in ctx.jobs.list(60) if j["id"] not in ctx.hidden["jobs"]][:40]})
 
 
 @routes.post("/api/jobs")
@@ -600,28 +733,139 @@ async def api_interrupt(request):
 
 @routes.post("/api/free")
 async def api_free(request):
-    await request.app["ctx"].comfy.free()
-    return J({"ok": True})
+    """🧹 เคลียร์ VRAM: เอาโมเดลออกจากหน่วยความจำ ComfyUI (/free) ไม่ให้กดระหว่างเรนเดอร์"""
+    ctx = request.app["ctx"]
+    if ctx.jobs.current:
+        return J({"error": "มีงานกำลังเรนเดอร์อยู่ รอให้เสร็จหรือกดยกเลิกก่อน"}, 409)
+    before = (ctx.monitor.gpu or {}).get("vram_used_gb")
+    if not await ctx.comfy.free():
+        return J({"error": "ComfyUI ไม่ตอบคำสั่ง /free"}, 502)
+    ctx.last_family = None
+    ctx.log_studio(f"🧹 เคลียร์ VRAM (/free) · ก่อนหน้าใช้ {before if before is not None else '?'} GB")
+    return J({"ok": True, "vram_before": before})
+
+
+# ======================================================================= 🗑 ลบ 2 ขั้นตอน
+@routes.post("/api/delete")
+async def api_delete(request):
+    """{"file": "2026-12-17/x.png"} หรือ {"job_id": "..."} + {"mode": "hide" | "drive"}
+    hide  = ซ่อนจากหน้าเว็บ (จำใน WORK_DIR/hidden_history.json ไฟล์บน Drive ยังอยู่)
+    drive = ลบไฟล์ภาพ + .json ข้างภาพออกจาก Drive ถาวร (เฉพาะภาพใต้ WORK_DIR/outputs/ ของโปรเจกต์นี้เท่านั้น)"""
+    ctx = request.app["ctx"]
+    try:
+        b = await request.json()
+    except ValueError:
+        return J({"error": "ข้อมูลไม่ถูกต้อง"}, 400)
+    mode, jid, file = b.get("mode"), str(b.get("job_id") or ""), str(b.get("file") or "")
+    if mode not in ("hide", "drive"):
+        return J({"error": "mode ต้องเป็น hide หรือ drive"}, 400)
+    job = ctx.jobs.jobs.get(jid) if jid else None
+    if jid and not job:
+        return J({"error": "ไม่พบงานนี้"}, 404)
+    if not job and not file:
+        return J({"error": "ระบุ file หรือ job_id"}, 400)
+    if job and job["status"] in ("queued", "running"):
+        return J({"error": "งานนี้ยังทำงานอยู่ หยุดงานก่อนแล้วค่อยลบ"}, 409)
+    files = [v["file"] for v in job["variants"] if v.get("file")] if job else [file]
+    paths = []
+    for rel in files:
+        p = ctx.output_path(rel)
+        if not p or not rel.lower().endswith(IMAGE_EXT):
+            ctx.log_studio(f"warn 🗑 ปฏิเสธการลบนอก outputs/: {rel}")
+            return J({"error": "อนุญาตเฉพาะไฟล์ภาพในโฟลเดอร์ outputs/ ของโปรเจกต์นี้"}, 400)
+        paths.append((rel, p))
+    if file and not job and not os.path.isfile(paths[0][1]):
+        return J({"error": "ไม่พบไฟล์"}, 404)
+    cur = ctx.jobs.jobs.get(ctx.jobs.current) if ctx.jobs.current else None
+    busy = {v.get("source_file") for v in (cur or {}).get("variants", [])}
+    if busy & set(files):
+        return J({"error": "ไฟล์นี้กำลังถูกอัพสเกลอยู่"}, 409)
+    deleted = []
+    if mode == "drive":
+        def rm():
+            for rel, p in paths:
+                for q in (p, os.path.splitext(p)[0] + ".json"):
+                    if os.path.isfile(q):
+                        os.remove(q)
+                deleted.append(rel)
+            favp = os.path.join(ctx.work_dir, "favorites.json")
+            favs = _load_json(favp, [])
+            if any(r in favs for r in deleted):
+                _write_json(favp, [f for f in favs if f not in deleted])
+        try:
+            await asyncio.to_thread(rm)
+        except OSError as e:
+            return J({"error": f"ลบไฟล์ไม่ได้: {e}", "deleted": deleted}, 500)
+        ctx.monitor.refresh_sizes()
+        ctx.log_studio(f"🗑 ลบถาวรจาก Drive {len(deleted)} ไฟล์: {', '.join(deleted)[:300]}")
+    if job:
+        ctx.hidden["jobs"].add(job["id"])
+    if mode == "hide":
+        ctx.hidden["files"].update(files)
+        ctx.log_studio(f"🙈 ซ่อนจากหน้าเว็บ {len(files)} ไฟล์ (ไฟล์บน Drive ยังอยู่)")
+    else:
+        ctx.hidden["files"].difference_update(deleted)
+    await asyncio.to_thread(ctx.save_hidden)
+    return J({"ok": True, "mode": mode, "deleted": deleted, "hidden": files if mode == "hide" else []})
+
+
+@routes.post("/api/unhide")
+async def api_unhide(request):
+    """คืนรายการที่ซ่อนไว้ทั้งหมดกลับมาแสดง (ไฟล์ที่ลบถาวรแล้วกู้ไม่ได้)"""
+    ctx = request.app["ctx"]
+    n = len(ctx.hidden["files"]) + len(ctx.hidden["jobs"])
+    ctx.hidden = {"files": set(), "jobs": set()}
+    await asyncio.to_thread(ctx.save_hidden)
+    return J({"ok": True, "restored": n})
+
+
+# ======================================================================= ✨ Upscale Image
+@routes.post("/api/upscale")
+async def api_upscale(request):
+    """{"files": ["2026-12-17/x.png"], "upscaler": "ultrasharp", "factor": 2, "then_send": {"tag": "alice", "fit": null}}"""
+    ctx = request.app["ctx"]
+    try:
+        job = ctx.jobs.create_upscale(await request.json())
+    except (ValueError, KeyError) as e:
+        return J({"error": str(e)}, 400)
+    return J(job)
+
+
+# ======================================================================= settings
+@routes.get("/api/settings")
+async def api_settings(request):
+    return J(request.app["ctx"].settings)
+
+
+@routes.post("/api/settings")
+async def api_settings_save(request):
+    ctx = request.app["ctx"]
+    try:
+        s = await asyncio.to_thread(ctx.save_settings, await request.json())
+    except ValueError as e:
+        return J({"error": str(e)}, 400)
+    except OSError as e:
+        return J({"error": f"บันทึกไม่ได้: {e}"}, 500)
+    return J(s)
 
 
 # ======================================================================= bridge / CU / AI
 @routes.post("/api/send-to-video")
 async def api_send_to_video(request):
+    """📤 {"file", "fit"?, "tag"? (@ชื่อสั้น), "on_exists": "ask" | "replace" | "stamp"}
+    ชื่อซ้ำ + on_exists=ask → 409 {"exists": true} ให้หน้าเว็บถามว่าจะแทนที่หรือเติม timestamp"""
     ctx = request.app["ctx"]
     body = await request.json()
-    p = safe_join(ctx.output_dir, body.get("file", ""))
-    if not p or not os.path.isfile(p):
-        return J({"error": "ไม่พบไฟล์"}, 404)
-    dest = (ctx.registry().get("bridge") or {}).get("video_dest")
-    if not dest:
-        return J({"error": "ไม่ได้ตั้ง bridge.video_dest ใน registry"}, 400)
-    meta = _load_json(os.path.splitext(p)[0] + ".json", {})
-    meta["file"] = body.get("file")
+    on_exists = body.get("on_exists") if body.get("on_exists") in ("ask", "replace", "stamp") else "ask"
     try:
-        res = await asyncio.to_thread(bridge.send, p, dest, meta=meta, fit=body.get("fit"))
+        res = await asyncio.to_thread(ctx.handoff, str(body.get("file") or ""), tag=body.get("tag"),
+                                      fit=body.get("fit") or None, on_exists=on_exists)
+    except bridge.NameExists as e:
+        return J({"error": f"มีไฟล์ชื่อ {e.name} ใน from_image/ แล้ว", "exists": True, "name": e.name}, 409)
     except FileNotFoundError as e:
         return J({"error": str(e)}, 404)
-    ctx.log_studio(f"send-to-video {body.get('file')} → refmods/{res['refmods_name']}")
+    except ValueError as e:
+        return J({"error": str(e)}, 400)
     return J(res)
 
 
@@ -662,11 +906,16 @@ async def api_ai_enhance(request):
     if not text:
         return J({"error": "ไม่มีข้อความ"}, 400)
     p = ctx.preset(body.get("preset") or "ideogram46_t2i")
-    try:
-        if ctx.gemini.enabled:
+    warn = None
+    if ctx.gemini.enabled:
+        try:
             out = await asyncio.to_thread(ctx.gemini.enhance, text, style=p.get("prompt_style", ""), mode=p["mode"])
             return J({"text": out, "engine": "gemini"})
-        return J({"text": await _plain_translate(text), "engine": "translate"})
+        except Exception as e:  # noqa: BLE001  Gemini ล่ม/โควตาหมด → แปลสำรองด้วย Google Translate
+            warn = f"Gemini ใช้ไม่ได้ ({type(e).__name__}) ใช้ Google Translate แทน"
+            ctx.log_studio(f"warn {warn}: {str(e)[:200]}")
+    try:
+        return J({"text": await _plain_translate(text), "engine": "translate", "warn": warn})
     except Exception as e:  # noqa: BLE001
         return J({"error": f"{type(e).__name__}: {str(e)[:300]}"}, 502)
 

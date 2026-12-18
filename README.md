@@ -71,13 +71,30 @@ shared/cu_ledger.py   สำเนาตรงทุกไบต์จาก rmb
 tests/                registry, workflows (ตรวจชื่อ input ตาม ComfyUI v0.48.0), ledger, server end-to-end
 ```
 
-## หน้าเว็บ
-- **แถบบน**: จุดสถานะกะพริบ Drive / ComfyUI / HF / GPU, ticker it/s หรือ MB/s, ป้าย CU, TH/EN, Punk/Light, Monitor & Log
-- **แผงซ้าย**: Generate / Precise Edit (Alt+1 / Alt+2), preset + สถานะไฟล์, ช่อง image 1–5 (ลาก วาง Ctrl+V สลับลำดับ คลิกเพื่อแทรก `image N`), แถบ token, chips, ✨ TH→EN, Magic Prompt + ดู caption, สัดส่วน / MP, batch, seed, Snapback, ขั้นสูง, ไฟประเมิน VRAM + เวลาโดยประมาณ (เรียนรู้จากเวลาจริง)
-- **เวที**: พรีวิวสดระหว่างเรนเดอร์, v1–v4, Result / Before-After slider / Side / Diff (ตาม threshold ของ Snapback) / A/B grid, ใช้ค่านี้ซ้ำ, แก้ภาพนี้ต่อ (E), ส่งเข้า Video Studio (V, ตัด 16:9 / 9:16 / 21:9 / 1:1 ได้), ดาวน์โหลด, ★
-- **คลัง**: ผลงานทั้งหมด / ★ / inputs
-- **Dashboard**: GPU, RAM, Drive, CU (ตั้งยอด / +200), ตารางไฟล์โมเดล, ประวัติงาน
-- คีย์ลัด: Ctrl+Enter เรนเดอร์, Space ค้างดูภาพก่อนแก้, 1–4 เลือกภาพ, Esc ปิด Monitor
+## หน้าเว็บ (v1.1.0 · โทนเดียวกับ rmb-video-colab v2.9)
+- **แถบบน**: Studio / Dashboard, ป้ายสถานะงาน, 🎬 **RMB Video** (URL ตั้งใน ⚙), 📜 **Live Log** (จุดแดงเมื่อมี error ใหม่), ⚙ ตั้งค่า (TH/EN, Punk/Light, URL ของ RMB Video, ครอปเริ่มต้น, ล้าง VRAM หลังงาน) และเส้น progress บาง ๆ ใต้แถบระหว่างเรนเดอร์
+- **แถบสถานะ (แถวที่ 2)**: ไฟ **Drive / ComfyUI / L4 / Gemini** (+HF) ตามผลจริง เขียว = ใช้ได้ (กะพริบ = กำลังทำงาน), ส้ม = มีปัญหา (Drive ช้า/ใกล้เต็ม, สาย WebSocket หลุด, VRAM > 92%, Gemini โควตา/เครือข่าย), แดง = ใช้ไม่ได้, เทา = ยังไม่ได้ตั้ง · **System RAM / GPU VRAM** สด + ปุ่ม **🧹 เคลียร์ VRAM** (`/free` ของ ComfyUI กดไม่ได้ระหว่างเรนเดอร์) · ยอด CU
+- **จุดสีหน้าหัวการ์ด**: เขียวกะพริบ = กำลังทำงาน, ม่วง = พร้อมใช้, ส้ม = ไฟล์ไม่ครบ/ตั้งค่าขาด (โมเดลขาด, ยังไม่มี image 1, token เกินงบ, prompt ว่าง, caption JSON ผิด, LoRA ของ Magic Prompt ขาด, ไม่พบโมเดล Upscale)
+- **Step Line**: `เตรียมข้อมูล / Magic Prompt → โหลดโมเดล → เรนเดอร์ (Step X/Y) → บันทึกภาพ` + % + เวลา + ETA, ขั้นที่ ComfyUI แคชไว้ขึ้น ✓ เส้นประ, พับ-กาง Live Log ของงานนั้นได้
+- **แผงซ้าย**: Generate / Precise Edit (Alt+1 / Alt+2), preset + สถานะไฟล์, image 1–5, token, chips, TH→EN (Gemini ล่ม → Google Translate อัตโนมัติ), Magic Prompt + **ตัวแก้ caption JSON** (ตรวจ JSON สด บอกบรรทัดที่ผิด, จัดรูป/บรรทัดเดียว, ↺ คืนค่า, 🎲 seed ใหม่, แก้ทีละช่อง, ประวัติ 10 อันล่าสุด, เตือนเมื่อ prompt เปลี่ยนหลังได้ caption, Tab ย่อหน้าได้), สัดส่วน / MP, batch, seed, Snapback, ปุ่ม GENERATE ติดขอบล่างบนจอเล็ก
+- **เวที**: ใช้ค่าเดิม, แก้ภาพนี้ (E), **✨ Upscale** (U), **📤 ส่งเข้า RMB Video** (V), ดาวน์โหลด, ★, **🗑 ลบ** (Delete) + ป้าย "ส่งเข้า Video แล้ว · @tag"
+- **คลังภาพ**: ทั้งหมด / ★ / ✨ อัพสเกลแล้ว / 📤 ส่งแล้ว / inputs · ปุ่ม ✨ 📤 🗑 บนภาพย่อ (มือถือแสดงตลอด) · ไอคอน 🎬 = ส่งเข้า Video แล้ว
+- **Dashboard**: GPU, RAM, Drive, CU, ไฟล์โมเดล, ประวัติงาน + 🗑 ลบการ์ด, "แสดงรายการที่ซ่อน"
+- คีย์ลัด: Ctrl+Enter เรนเดอร์, Space ค้างดูภาพก่อนแก้, 1–4 เลือกภาพ, E แก้ต่อ, U อัพสเกล, V ส่งเข้า Video, Delete ลบ, L เปิด Live Log, Esc ปิด
+
+### 🗑 ลบ 2 ขั้นตอน
+ขั้นที่ 1 เลือกวิธี (เห็นภาพย่อ + ชื่อไฟล์) → ขั้นที่ 2 ยืนยัน
+- **ซ่อนจากหน้าเว็บ**: จำใน `RMB_Image_Source/hidden_history.json` ไฟล์บน Drive ยังอยู่ เรียกคืนได้ที่ Dashboard
+- **ลบถาวรจาก Drive**: ลบภาพ + `.json` ข้างภาพ เฉพาะไฟล์ภาพใต้ `RMB_Image_Source/outputs/` (server ปฏิเสธ path นอกโฟลเดอร์นี้, `.trash/`, ไฟล์ซ่อน และงานที่กำลังทำ)
+
+### 📤 ส่งเข้า RMB Video (Google Drive handoff)
+คัดลอกไป `MyDrive/ComfyUI/RMB_Video_Source/refmods/from_image/` ใส่ `@tag` ได้ (เช่น `alice` → `alice.png` แล้วพิมพ์ `@alice` ใน Video Studio) ถ้าชื่อซ้ำจะถามว่า **แทนที่** หรือ **เติม timestamp** ไม่ใส่ tag = ตั้งชื่อจาก prompt + seed + timestamp ไม่ซ้ำ ครอป 16:9 / 9:16 / 21:9 / 1:1 ได้ · ประวัติการส่งเก็บใน `.json` ข้างภาพ (ป้าย "ส่งเข้า Video แล้ว")
+
+### ✨ Upscale Image (ใช้โมเดลร่วมกับ rmb-video-colab)
+- 4x-UltraSharp ค้นตามลำดับ `MyDrive/ComfyUI/models/upscale_models/` → `RMB_Video_Source/models/upscale_models/` ถ้า Video Studio โหลดไว้แล้วใช้ไฟล์นั้นเลย (Notebook ขั้นที่ 3 ติ๊ก `upscale_ultrasharp` โหลดเฉพาะเมื่อไม่มีที่ไหนเลย)
+- ×2 (ขยาย 4x แล้วย่อ lanczos) หรือ ×4 · ผลลัพธ์เกิน 36 MP ลด factor ให้เอง · บันทึกเป็น `<ชื่อเดิม>_UP-x2_UltraSharp_*.png` ใน `outputs/`
+- VRAM บน L4: ถ้า Ideogram/Qwen3-VL ยังค้าง (VRAM ≥ 4 GB หรืองานก่อนหน้าเป็น Ideogram) เรียก `/free` ก่อนรัน ComfyUI อัพสเกลทีละ tile 512 px และลด tile เองเมื่อ VRAM ไม่พอ
+- ติ๊ก "ส่งเข้า RMB Video ทันทีหลังอัพสเกล" (+@tag) เพื่อส่งภาพความละเอียดสูงไป `refmods/from_image/` ต่อทันที
 
 ## ทดสอบ
 ```

@@ -80,7 +80,25 @@ def validate(reg: dict, workflows_dir: str | None = None) -> list[str]:
             for wkey in ("workflow", "magic_workflow"):
                 if p.get(wkey) and not os.path.exists(os.path.join(workflows_dir, p[wkey])):
                     errs.append(f"presets.{k}.{wkey} ไม่พบไฟล์ {p[wkey]}")
+    for k, u in (reg.get("upscalers") or {}).items():
+        if not u.get("workflow"):
+            continue                      # "off"
+        for tag, fk in (u.get("models") or {}).items():
+            if fk not in files:
+                errs.append(f"upscalers.{k}.models.{tag} อ้าง file '{fk}' ที่ไม่มี")
+        for b in u.get("bundles", []):
+            if b not in bundles:
+                errs.append(f"upscalers.{k} อ้าง bundle '{b}' ที่ไม่มี")
+        if not u.get("scale") or not u.get("factors"):
+            errs.append(f"upscalers.{k} ต้องมี scale และ factors")
+        if workflows_dir and not os.path.exists(os.path.join(workflows_dir, u["workflow"])):
+            errs.append(f"upscalers.{k}.workflow ไม่พบไฟล์ {u['workflow']}")
     return errs
+
+
+def upscalers(reg: dict) -> dict:
+    """อัพสเกลเลอร์ที่ใช้งานได้ (มี workflow) {key: config}"""
+    return {k: dict(u, key=k) for k, u in (reg.get("upscalers") or {}).items() if u.get("workflow")}
 
 
 def preset(reg: dict, key: str, gpu: str | None = None) -> dict:
