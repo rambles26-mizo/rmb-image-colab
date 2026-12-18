@@ -1,6 +1,17 @@
 # BUILD_STATUS
 
-**สถานะ: 🟡 พร้อมรีวิว v1.1.0 (ยังไม่ได้ทดสอบบน GPU จริง)**
+**สถานะ: 🟡 พร้อมรีวิว v1.1.1 (ยังไม่ได้ทดสอบบน GPU / Colab จริง)**
+
+## v1.1.1 · แก้ขั้นที่ 2 และลิงก์ Colab (branch `claude/project-thread-vwudek` ต่อจาก v1.1.0)
+
+| # | ส่วน | ไฟล์หลัก | สถานะ |
+|---|---|---|---|
+| 1 | สาเหตุขั้นที่ 2 ล้ม: `main` ยังเป็น Initial commit (มีแค่ README) โค้ดทั้งหมดอยู่ใน PR #1 / #3 ที่ยังไม่ merge → PR นี้รวมทุกอย่างเข้า `main` | ทั้ง repo | ✅ |
+| 2 | ขั้นที่ 2 ตรวจไฟล์ที่ต้องใช้ 9 รายการหลัง pull ถ้า branch ไม่มีไฟล์ จะหา branch ล่าสุดที่มีไฟล์ครบให้เองพร้อมคำเตือน, กันไม่มี `workflows/`, `requirements.txt`, import `registry` ไม่ได้ ด้วยข้อความบอกวิธีแก้ | notebook ขั้นที่ 2 | ✅ |
+| 3 | Server ฟัง `0.0.0.0`, `/healthz`, `/api/live` (polling สำรอง WebSocket), รับ path ที่มี prefix / `//`, API ส่ง `Cache-Control: no-store` | `studio/server.py` | ✅ |
+| 4 | หน้าเว็บใช้ URL แบบ relative ทั้งหมด, WebSocket ไม่มาเกิน 4 วิ → ดึง `api/live` ทุก 1.5 วิ ไฟสถานะไม่ค้าง `–` | `studio/static/*` | ✅ |
+| 5 | ขั้นที่ 5: รอ `/healthz` ของ Studio, cloudflared รอ DNS + `/healthz` ผ่านลิงก์ก่อนแสดง, watchdog เช็กลิงก์ทุก 15 วิ, fallback Colab proxy พร้อมปุ่ม `serve_kernel_port_as_window` | notebook ขั้นที่ 5 | ✅ |
+| 6 | Tests: reverse proxy (healthz, api/live, prefix, //, ws ใต้ prefix) + Playwright ปิด WebSocket แล้วไฟสถานะยังติด | `tests/test_server.py` | ✅ 21 passed |
 
 ## v1.1.0 · UI/UX ให้ตรงกับ rmb-video-colab v2.9 (branch `claude/project-thread-r597ig` ต่อจาก PR #1)
 

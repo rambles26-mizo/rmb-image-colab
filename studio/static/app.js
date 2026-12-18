@@ -165,7 +165,7 @@
       const tag = `<span class="tag">image ${i + 1}</span>`;
       if (!s) return `<div class="slot ${i === 0 ? "source" : ""}" data-i="${i}" ${disabled ? "hidden" : ""} draggable="false" tabindex="0">${tag}<span>${esc(i === 0 ? t("sourceSlot") : t("addImage"))}</span></div>`;
       return `<div class="slot filled ${i === 0 ? "source" : ""}" data-i="${i}" ${disabled ? "hidden" : ""} draggable="true" tabindex="0" title="${esc(s.name)}">
-        <img src="/api/inputs/${enc(s.name)}?thumb=256" alt="">${tag}<button class="x" type="button" data-x="${i}" aria-label="remove">✕</button>
+        <img src="api/inputs/${enc(s.name)}?thumb=256" alt="">${tag}<button class="x" type="button" data-x="${i}" aria-label="remove">✕</button>
         <span class="dim">${s.w}×${s.h}</span></div>`;
     }).join("");
     const used = S.slots.slice(0, n).reduce((a, s) => a + tokenOf(s), 0);
@@ -202,7 +202,7 @@
       if (i < 0 || i >= maxRefs()) { toast("max " + maxRefs(), true); break; }
       const fd = new FormData(); fd.append("role", i === 0 ? "source" : "ref"); fd.append("file", f, f.name || "paste.png");
       try {
-        const r = await api("/api/upload", { method: "POST", body: fd });
+        const r = await api("api/upload", { method: "POST", body: fd });
         S.slots[i] = { name: r.name, w: r.width, h: r.height };
       } catch (err) { toast(err.message, true); }
       i = S.slots.findIndex((s) => !s);
@@ -233,8 +233,8 @@
   });
   async function useInput(name, slot) {
     try {
-      const r = await api("/api/token-budget", { json: { source: name, refs: [] } });
-      const img = new Image(); img.src = "/api/inputs/" + enc(name);
+      const r = await api("api/token-budget", { json: { source: name, refs: [] } });
+      const img = new Image(); img.src = "api/inputs/" + enc(name);
       await img.decode().catch(() => {});
       const i = slot ?? (S.slots[0] ? S.slots.findIndex((s) => !s) : 0);
       if (i < 0 || i >= maxRefs()) { toast("max " + maxRefs(), true); return; }
@@ -287,7 +287,7 @@
     }
     const btn = $("magic-preview"); btn.disabled = true; toast(t("magicBusy"));
     try {
-      const r = await api("/api/magic-preview", { json: body });
+      const r = await api("api/magic-preview", { json: body });
       let txt = r.caption; try { txt = JSON.stringify(JSON.parse(r.caption), null, 1); } catch (e) { /* keep raw */ }
       setCaption(txt, true); toast(t("captionReady"));
     } catch (err) { toast(err.message, true); } finally { btn.disabled = false; }
@@ -298,7 +298,7 @@
   $("ai-enhance").addEventListener("click", async () => {
     const txt = $("prompt").value.trim(); if (!txt) return;
     const b = $("ai-enhance"); b.disabled = true;
-    try { const r = await api("/api/ai/enhance", { json: { text: txt, preset: curKey() } }); $("prompt").value = r.text; saveDraft(); toast(r.engine === "gemini" ? "Gemini ✓" : "Google Translate ✓"); }
+    try { const r = await api("api/ai/enhance", { json: { text: txt, preset: curKey() } }); $("prompt").value = r.text; saveDraft(); toast(r.engine === "gemini" ? "Gemini ✓" : "Google Translate ✓"); }
     catch (err) { toast(err.message, true); } finally { b.disabled = false; }
   });
 
@@ -320,7 +320,7 @@
       if ($("chain-on").checked) body.chain = $("prompt").value.split("\n").map((x) => x.trim()).filter(Boolean);
     }
     try {
-      const job = await api("/api/jobs", { json: body });
+      const job = await api("api/jobs", { json: body });
       watch(job); S.sel = 0;
       if (!$("seed-lock").checked && +$("seed").value >= 0) $("seed").value = -1;
     } catch (err) { toast(err.message, true); }
@@ -348,8 +348,8 @@
     if (S.view) return S.view;
     return null;
   }
-  const outUrl = (f) => "/api/outputs/" + enc(f);
-  const beforeUrl = (b) => b ? (b.input ? "/api/inputs/" + enc(b.input) : b.out ? outUrl(b.out) : null) : null;
+  const outUrl = (f) => "api/outputs/" + enc(f);
+  const beforeUrl = (b) => b ? (b.input ? "api/inputs/" + enc(b.input) : b.out ? outUrl(b.out) : null) : null;
 
   function renderJob() {
     const j = S.job;
@@ -434,7 +434,7 @@
   }
 
   // ------------------------------------------------------------------ actions
-  $("act-cancel").addEventListener("click", async () => { if (S.job) { await api(`/api/jobs/${S.job.id}/cancel`, { method: "POST" }).catch(() => {}); } });
+  $("act-cancel").addEventListener("click", async () => { if (S.job) { await api(`api/jobs/${S.job.id}/cancel`, { method: "POST" }).catch(() => {}); } });
   $("act-reuse").addEventListener("click", () => {
     const c = current(); if (!c) return; const m = c.meta;
     setMode(m.mode === "edit" ? "edit" : "generate");
@@ -449,14 +449,14 @@
     if (m.mode === "edit" && m.source) {
       S.slots = [null, null, null, null, null];
       [m.source, ...(m.refs || [])].forEach((n, i) => { if (i < 5) S.slots[i] = { name: n, w: 0, h: 0 }; });
-      Promise.all(S.slots.map((s) => s ? new Promise((ok) => { const im = new Image(); im.onload = () => { s.w = im.naturalWidth; s.h = im.naturalHeight; ok(); }; im.onerror = ok; im.src = "/api/inputs/" + enc(s.name); }) : null)).then(renderSlots);
+      Promise.all(S.slots.map((s) => s ? new Promise((ok) => { const im = new Image(); im.onload = () => { s.w = im.naturalWidth; s.h = im.naturalHeight; ok(); }; im.onerror = ok; im.src = "api/inputs/" + enc(s.name); }) : null)).then(renderSlots);
     }
     renderGuard(); toast(t("reuse") + " ✓");
   });
   $("act-edit").addEventListener("click", async () => {
     const c = current(); if (!c) return;
     try {
-      const r = await api("/api/inputs/from-output", { json: { file: c.file } });
+      const r = await api("api/inputs/from-output", { json: { file: c.file } });
       S.slots = [{ name: r.name, w: r.width, h: r.height }, null, null, null, null];
       setMode("edit"); $("prompt").value = store.get("rmbi.draft.edit", ""); $("caption").value = ""; $("caption-box").hidden = true;
       $("prompt").focus(); loadInputs();
@@ -467,19 +467,19 @@
   $("act-del").addEventListener("click", () => { const c = current(); if (c) askDelete({ file: c.file }); });
   $("act-fav").addEventListener("click", async () => {
     const c = current(); if (!c) return;
-    const r = await api("/api/favorites", { json: { file: c.file } }).catch((e) => { toast(e.message, true); return null; });
+    const r = await api("api/favorites", { json: { file: c.file } }).catch((e) => { toast(e.message, true); return null; });
     if (r) { S.favs = new Set(r.files); renderStage(); renderStrip(); }
   });
 
   // ------------------------------------------------------------------ library
   async function loadOutputs() {
-    try { const r = await api("/api/outputs?limit=200"); S.outputs = r.files; S.favs = new Set(r.files.filter((f) => f.fav).map((f) => f.file)); renderStrip(); } catch (e) { /* offline */ }
+    try { const r = await api("api/outputs?limit=200"); S.outputs = r.files; S.favs = new Set(r.files.filter((f) => f.fav).map((f) => f.file)); renderStrip(); } catch (e) { /* offline */ }
   }
-  async function loadInputs() { try { S.inputs = (await api("/api/inputs")).files; if (S.filter === "inputs") renderStrip(); } catch (e) { /* */ } }
+  async function loadInputs() { try { S.inputs = (await api("api/inputs")).files; if (S.filter === "inputs") renderStrip(); } catch (e) { /* */ } }
   function renderStrip() {
     let items;
     if (S.filter === "inputs") {
-      items = S.inputs.map((f) => `<button type="button" data-in="${esc(f.name)}" draggable="true" title="${esc(f.name)}"><img loading="lazy" src="/api/inputs/${enc(f.name)}?thumb=256" alt=""></button>`);
+      items = S.inputs.map((f) => `<button type="button" data-in="${esc(f.name)}" draggable="true" title="${esc(f.name)}"><img loading="lazy" src="api/inputs/${enc(f.name)}?thumb=256" alt=""></button>`);
     } else {
       const list = S.filter === "fav" ? S.outputs.filter((f) => S.favs.has(f.file)) : S.filter === "up" ? S.outputs.filter((f) => f.mode === "upscale")
         : S.filter === "sent" ? S.outputs.filter((f) => f.sent) : S.outputs;
@@ -526,7 +526,7 @@
   }
   async function loadJobs() {
     try {
-      const r = await api("/api/jobs");
+      const r = await api("api/jobs");
       $("jobs-tbl").innerHTML = `<tr><th>${t("job")}</th><th>${t("mode")}</th><th>${t("images")}</th><th>${t("status")}</th><th>${t("time")}</th><th></th></tr>` +
         r.jobs.map((j) => `<tr><td class="mono small">${esc(j.id)}</td><td>${esc(j.mode)}</td><td class="mono">${j.variants.filter((v) => v.status === "done").length}/${j.variants.length}</td>
         <td class="${j.status === "done" ? "ok-t" : j.status === "error" ? "err-t" : "bad-t"}" title="${esc(j.error || "")}">${esc(j.status)}</td>
@@ -540,7 +540,7 @@
     const d = e.target.closest("[data-deljob]");
     if (d) { const j = (S.jobsList || []).find((x) => x.id === d.dataset.deljob); if (j) askDelete({ job: j }); return; }
     const b = e.target.closest("[data-open]"); if (!b) return;
-    try { const j = await api("/api/jobs/" + encodeURIComponent(b.dataset.open)); S.sel = 0; watch(j); showView("studio"); } catch (err) { toast(err.message, true); }
+    try { const j = await api("api/jobs/" + encodeURIComponent(b.dataset.open)); S.sel = 0; watch(j); showView("studio"); } catch (err) { toast(err.message, true); }
   });
   function showView(v) {
     $("view-studio").hidden = v !== "studio"; $("view-dashboard").hidden = v !== "dashboard";
@@ -550,8 +550,8 @@
   }
   $("view-tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) showView(b.dataset.view); });
   $("cu-badge").addEventListener("click", () => showView("dashboard"));
-  $("cu-set-btn").addEventListener("click", async () => { const v = parseFloat($("cu-set").value); if (!(v >= 0)) return; await api("/api/cu", { json: { action: "set", balance: v } }).catch((e) => toast(e.message, true)); });
-  $("cu-add").addEventListener("click", async () => { await api("/api/cu", { json: { action: "add", amount: 200 } }).catch((e) => toast(e.message, true)); });
+  $("cu-set-btn").addEventListener("click", async () => { const v = parseFloat($("cu-set").value); if (!(v >= 0)) return; await api("api/cu", { json: { action: "set", balance: v } }).catch((e) => toast(e.message, true)); });
+  $("cu-add").addEventListener("click", async () => { await api("api/cu", { json: { action: "add", amount: 200 } }).catch((e) => toast(e.message, true)); });
 
   // ------------------------------------------------------------------ monitor drawer
   function openDrawer(open) {
@@ -596,13 +596,13 @@
   $("log-copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(visibleLogs().map((l) => l[3]).join("\n")); toast(t("copied")); } catch (e) { toast(e.message, true); } });
   $("log-diag").addEventListener("click", async () => {
     const d = $("diag"); d.hidden = false; d.textContent = "…";
-    try { d.textContent = (await api("/api/ai/diagnose", { method: "POST" })).text; } catch (err) { d.textContent = err.message; }
+    try { d.textContent = (await api("api/ai/diagnose", { method: "POST" })).text; } catch (err) { d.textContent = err.message; }
   });
   async function freeVram(btn) {
     const before = S.status && S.status.gpu ? S.status.gpu.vram_used_gb : null;
     if (btn) { btn.disabled = true; btn.classList.add("spin"); }
     try {
-      await api("/api/free", { method: "POST" });
+      await api("api/free", { method: "POST" });
       setTimeout(() => {
         const after = S.status && S.status.gpu ? S.status.gpu.vram_used_gb : null;
         toast(before != null && after != null ? t("freed", { a: (+before).toFixed(1), b: (+after).toFixed(1) }) : t("freedPlain"));
@@ -688,27 +688,49 @@
     if (curVariant() && !curVariant().file && firstDone >= 0 && job.status !== "running") S.sel = firstDone;
     renderJob();
     if (job.status === "running" && S.status && S.status.preview_seq !== lastPreview) {
-      lastPreview = S.status.preview_seq; $("live-preview").src = "/api/preview?s=" + lastPreview; $("live-preview").hidden = false;
+      lastPreview = S.status.preview_seq; $("live-preview").src = "api/preview?s=" + lastPreview; $("live-preview").hidden = false;
     }
     if (job.status !== "running") $("live-preview").hidden = true;
   }
 
-  let ws = null;
+  // สถานะสด: WebSocket เป็นหลัก ถ้า proxy (Colab *.colab.dev / trycloudflare) ส่ง WebSocket ไม่ผ่าน
+  // หรือเปิดได้แต่ไม่มีข้อมูลเกิน 4 วินาที จะดึง api/live แบบ HTTP ทุก 1.5 วินาทีแทน ไฟสถานะจึงไม่ค้างที่ "–"
+  let ws = null; let wsLast = 0; let pollBusy = false; let liveSeq = -1;
+  function onLive(m) {
+    if (m.status) onTick(m.status);
+    if (m.log && m.log.length) {
+      const fresh = m.log.filter((l) => l[0] > (S.logs.length ? S.logs[S.logs.length - 1][0] : -1));
+      if (fresh.length) {
+        S.logs.push(...fresh); if (S.logs.length > 3000) S.logs = S.logs.slice(-3000);
+        if ($("monitor").hidden && fresh.some((l) => l[1] === "error")) $("log-dot").hidden = false;
+        renderLog();
+      }
+      liveSeq = Math.max(liveSeq, m.log[m.log.length - 1][0]);
+    }
+    if (m.watch) onWatch(m.watch);
+  }
   function connect() {
-    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/live");
+    try { ws = new WebSocket(new URL("ws/live", location.href).href.replace(/^http/, "ws")); }
+    catch (e) { ws = null; setTimeout(connect, 15000); return; }
     ws.onopen = sendWatch;
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-      if (m.status) onTick(m.status);
-      if (m.log) {
-        S.logs.push(...m.log); if (S.logs.length > 3000) S.logs = S.logs.slice(-3000);
-        if ($("monitor").hidden && m.log.some((l) => l[1] === "error")) $("log-dot").hidden = false;
-        renderLog();
-      }
-      if (m.watch) onWatch(m.watch);
+      wsLast = Date.now(); onLive(m);
     };
-    ws.onclose = () => setTimeout(connect, 2000);
+    ws.onerror = () => {};
+    ws.onclose = () => { ws = null; setTimeout(connect, Date.now() - wsLast < 10000 ? 2000 : 15000); };
   }
+  async function poll() {
+    if (!S.app || pollBusy || Date.now() - wsLast < 4000) return;
+    pollBusy = true;
+    try {
+      const q = new URLSearchParams({ since: String(liveSeq) });
+      if (S.job) q.set("job", S.job.id);
+      onLive(await api("api/live?" + q));
+    } catch (e) { /* server ยังไม่ตอบ ลองรอบหน้า */ }
+    finally { pollBusy = false; }
+  }
+  setInterval(poll, 1500);
 
   // ------------------------------------------------------------------ keyboard
   document.addEventListener("keydown", (e) => {
@@ -886,7 +908,7 @@
       { label: drive ? "🗑 " + t("delConfirm") : "🙈 " + t("hideConfirm"), cls: drive ? "btn-danger" : "btn-primary", on: async (el) => {
         el.disabled = true;
         try {
-          const r = await api("/api/delete", { json: target.job ? { job_id: target.job.id, mode } : { file: files[0], mode } });
+          const r = await api("api/delete", { json: target.job ? { job_id: target.job.id, mode } : { file: files[0], mode } });
           closeModal();
           toast(drive ? t("deletedN", { n: r.deleted.length }) : t("hiddenN", { n: (r.hidden || []).length || 1 }));
           const gone = new Set(files);
@@ -899,7 +921,7 @@
     ]);
   }
   $("unhide").addEventListener("click", async () => {
-    try { const r = await api("/api/unhide", { method: "POST" }); toast(t("unhidden", { n: r.restored })); loadJobs(); loadOutputs(); } catch (err) { toast(err.message, true); }
+    try { const r = await api("api/unhide", { method: "POST" }); toast(t("unhidden", { n: r.restored })); loadJobs(); loadOutputs(); } catch (err) { toast(err.message, true); }
   });
 
   // ------------------------------------------------------------------ 📤 send to RMB Video (Drive handoff)
@@ -929,7 +951,7 @@
   async function doSend(el, file, tag, fit, onExists) {
     el.disabled = true;
     try {
-      const r = await api("/api/send-to-video", { json: { file, tag: tag || null, fit: fit || null, on_exists: onExists } });
+      const r = await api("api/send-to-video", { json: { file, tag: tag || null, fit: fit || null, on_exists: onExists } });
       closeModal(); showSent(r); loadOutputs();
     } catch (err) {
       el.disabled = false;
@@ -976,7 +998,7 @@
         el.disabled = true;
         const send = $("up-send").checked;
         try {
-          const job = await api("/api/upscale", { json: { files, upscaler: $("up-key").value, factor: +($("up-fac").querySelector(".on") || {}).dataset?.f || 2,
+          const job = await api("api/upscale", { json: { files, upscaler: $("up-key").value, factor: +($("up-fac").querySelector(".on") || {}).dataset?.f || 2,
             then_send: send ? { tag: $("up-tag").value || null, fit: S.settings.handoff_fit || null } : null } });
           closeModal(); S.sel = 0; watch(job); showView("studio");
           toast(t("upQueued"));
@@ -998,7 +1020,7 @@
     };
     draw();
     $("up-key").addEventListener("change", draw);
-    $("up-fac").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; factor = +b.dataset.f; draw(); api("/api/settings", { json: { upscale_factor: factor } }).then((s) => { S.settings = s; }).catch(() => {}); });
+    $("up-fac").addEventListener("click", (e) => { const b = e.target.closest("button"); if (!b) return; factor = +b.dataset.f; draw(); api("api/settings", { json: { upscale_factor: factor } }).then((s) => { S.settings = s; }).catch(() => {}); });
     $("up-send").addEventListener("change", () => { $("up-tag-row").hidden = !$("up-send").checked; });
   }
 
@@ -1016,7 +1038,7 @@
       { label: t("save"), cls: "btn-primary", on: async (el) => {
         el.disabled = true;
         try {
-          S.settings = await api("/api/settings", { json: { video_url: $("set-video").value.trim(), handoff_fit: $("set-fit").value, auto_free: $("set-free").checked } });
+          S.settings = await api("api/settings", { json: { video_url: $("set-video").value.trim(), handoff_fit: $("set-fit").value, auto_free: $("set-free").checked } });
           closeModal(); toast(t("saved")); renderVideoBtn();
         } catch (err) { el.disabled = false; toast(err.message, true); }
       } },
@@ -1100,15 +1122,15 @@
 
   // ------------------------------------------------------------------ boot
   async function boot() {
-    try { S.app = await api("/api/state"); }
+    try { S.app = await api("api/state"); }
     catch (e) { toast(e.message, true); setTimeout(boot, 3000); return; }
     S.settings = S.app.settings || {};
     setMode(S.mode);
     $("prompt").value = store.get("rmbi.draft." + S.mode, "");
     applyLang();
     renderVideoBtn();
-    connect(); loadOutputs(); loadInputs();
-    try { const js = await api("/api/jobs"); const live = js.jobs.find((j) => j.status === "running" || j.status === "queued"); if (live) watch(live); } catch (e) { /* */ }
+    connect(); poll(); loadOutputs(); loadInputs();
+    try { const js = await api("api/jobs"); const live = js.jobs.find((j) => j.status === "running" || j.status === "queued"); if (live) watch(live); } catch (e) { /* */ }
   }
   boot();
 })();

@@ -490,6 +490,36 @@ async def main():
                 assert (await r.json())["system"]["comfyui_version"] == "0.48.0"
             print("ok proxy")
 
+            # ---- reverse proxy (trycloudflare / Colab *.colab.dev): health, polling fallback, prefix, //
+            async with s.get(f"{base}/healthz") as r:
+                h = await r.json()
+                assert r.status == 200 and h["ok"] and h["app"] == "rmb-image-studio"
+            async with s.head(f"{base}/") as r:
+                assert r.status == 200
+            async with s.get(f"{base}/api/live?since=-1&job={job['id']}") as r:
+                d = await r.json()
+                assert r.headers.get("Cache-Control") == "no-store"
+                assert d["status"]["comfy"]["online"] is True and "drive" in d["status"] and "gpu" in d["status"]
+                assert d["log"] and d["seq"] >= d["log"][-1][0]
+                assert d["watch"]["id"] == job["id"]
+            async with s.get(f"{base}/api/live?since={d['seq']}") as r:
+                assert r.status == 200 and (await r.json())["seq"] >= d["seq"]
+            for path in ("/proxy/7870/", "/proxy/7870/index.html", "//", "/x/y/"):
+                async with s.get(base + path) as r:
+                    assert r.status == 200 and "RMB" in await r.text(), path
+            for path in ("/proxy/7870/api/system-status", "//api/system-status", "/proxy/7870/healthz"):
+                async with s.get(base + path) as r:
+                    assert r.status == 200, path
+            async with s.get(f"{base}/proxy/7870/static/app.js") as r:
+                assert r.status == 200 and "api/live" in await r.text()
+            for path in ("/api/nope", "/api/nope/", "/static/nope.js"):
+                async with s.get(base + path) as r:
+                    assert r.status == 404, path
+            async with s.ws_connect(f"{base}/proxy/7870/ws/live") as ws:
+                m = await ws.receive(timeout=5)
+                assert m.type == WSMsgType.TEXT
+            print("ok reverse proxy")
+
         assert not fake.errors, fake.errors
         await srun.cleanup()
         await crun.cleanup()

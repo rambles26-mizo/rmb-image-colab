@@ -4,7 +4,10 @@
 
 - หน้าเว็บ Studio + Dashboard ที่ /
 - ComfyUI เต็มรูปแบบผ่าน proxy ที่ /comfy/ (ใช้ tunnel แค่เส้นเดียว)
-- สถานะสดผ่าน WebSocket /ws/live (ทุก 1 วินาที)
+- สถานะสดผ่าน WebSocket /ws/live (ทุก 1 วินาที) และสำรองแบบ HTTP polling ที่ /api/live
+  สำหรับ reverse proxy ที่ส่ง WebSocket ไม่ผ่าน (Colab proxy *.prod.r.colab.dev, trycloudflare บางช่วง)
+- /healthz ให้ notebook ตรวจว่า Studio และลิงก์ tunnel ตอบจริงก่อนแสดงลิงก์
+- ทุก URL ในหน้าเว็บเป็นแบบ relative และ server รับ path ที่มี prefix หรือ // ซ้ำได้ จึงใช้หลัง proxy ใดก็ได้
 - ไม่รับและไม่เก็บ HF_TOKEN: การดาวน์โหลดโมเดลทำในขั้นที่ 3 ของ Notebook เท่านั้น
 """
 from __future__ import annotations
@@ -41,7 +44,7 @@ from stats import Stats  # noqa: E402
 
 STATIC = os.path.join(HERE, "static")
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
-UI_VERSION = "1.1.0"
+UI_VERSION = "1.1.1"
 DEFAULT_WORK_DIR = "/content/drive/MyDrive/ComfyUI/RMB_Image_Source"
 HF_STATUS_FILE = os.environ.get("RMB_HF_STATUS", "/content/rmb_image_hf_status.json")
 UPLOAD_SUB = "uploads"
@@ -407,8 +410,36 @@ def cu_brief(ctx: Ctx) -> dict:
 
 
 @routes.get("/")
+@routes.get("/index.html")
 async def index(request):
     return web.FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+
+
+@routes.get("/healthz")
+async def healthz(request):
+    ctx = request.app["ctx"]
+    return J({"ok": True, "app": "rmb-image-studio", "version": UI_VERSION, "comfy": ctx.comfy.online})
+
+
+@routes.get("/api/live")
+async def api_live(request):
+    """ข้อมูลชุดเดียวกับ /ws/live แบบ HTTP: หน้าเว็บใช้แทนเมื่อ WebSocket ผ่าน proxy ไม่ได้"""
+    ctx = request.app["ctx"]
+    try:
+        since = int(request.query.get("since", -1) or -1)
+    except ValueError:
+        since = -1
+    if since < 0:
+        since = max(0, ctx.log.seq - 300)
+    payload = {"type": "tick", "status": system_status(ctx), "seq": ctx.log.seq}
+    new = ctx.log.since(since, limit=300)
+    if new:
+        payload["log"] = new
+        payload["seq"] = new[-1][0]
+    jid = request.query.get("job")
+    if jid and ctx.jobs and jid in ctx.jobs.jobs:
+        payload["watch"] = ctx.jobs.public(jid)
+    return J(payload)
 
 
 @routes.get("/api/state")
@@ -1030,6 +1061,52 @@ async def comfy_proxy(request):
         return resp
 
 
+# ======================================================================= proxy-safe routing
+ROUTE_ROOTS = ("/api/", "/static/", "/ws/", "/comfy/", "/comfy", "/healthz", "/index.html")
+
+
+def proxy_path(path: str) -> str | None:
+    """path ที่ reverse proxy ส่งมาแบบมี prefix (เช่น /proxy/7870/api/state) หรือมี // ซ้ำ → path ของ Studio
+
+    คืน None ถ้าไม่ต้องแก้ ใช้เฉพาะเมื่อ router หา route ไม่เจอ จึงไม่กระทบ path ปกติ
+    """
+    clean = re.sub(r"/{2,}", "/", path or "/")
+    best = None
+    for root in ROUTE_ROOTS:
+        i = clean.find(root, 1)
+        if i > 0 and (root.endswith("/") or clean[i + len(root):] in ("", "/")) and (best is None or i < best):
+            best = i
+    if best is not None:
+        clean = clean[best:]
+    elif clean.endswith("/") and not clean.startswith(ROUTE_ROOTS):
+        clean = "/"           # หน้าแรกใต้ prefix ใด ๆ (/proxy/7870/)
+    return clean if clean != path else None
+
+
+@web.middleware
+async def proxy_safe(request, handler):
+    try:
+        resp = await handler(request)
+    except web.HTTPNotFound:
+        new = proxy_path(request.path)
+        if not new:
+            raise
+        fixed = request.clone(rel_url=request.rel_url.with_path(new))
+        match = await request.app.router.resolve(fixed)
+        if match.http_exception is not None:
+            raise
+        match.add_app(request.app)
+        match.freeze()
+        fixed._match_info = match
+        resp = await match.handler(fixed)
+    if request.path.startswith("/api/") or "/api/" in request.path:
+        try:
+            resp.headers.setdefault("Cache-Control", "no-store")
+        except (AttributeError, RuntimeError):
+            pass
+    return resp
+
+
 # ======================================================================= app
 async def on_startup(app):
     ctx: Ctx = app["ctx"]
@@ -1055,7 +1132,7 @@ async def on_cleanup(app):
 
 
 def make_app(args) -> web.Application:
-    app = web.Application(client_max_size=64 * 1024**2)
+    app = web.Application(client_max_size=64 * 1024**2, middlewares=[proxy_safe])
     app["ctx"] = Ctx(args)
     app.add_routes(routes)
     app.router.add_static("/static/", STATIC)
@@ -1073,7 +1150,8 @@ def parse_args(argv=None):
     ap.add_argument("--output-dir", default=None, help="output ของ ComfyUI (ค่าเริ่มต้น WORK_DIR/outputs)")
     ap.add_argument("--local-models-dir", default="/content/ComfyUI/models")
     ap.add_argument("--comfy-log", default="/content/comfyui.log")
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default=os.environ.get("RMB_HOST", "0.0.0.0"),
+                    help="0.0.0.0 ให้ทั้ง cloudflared และ Colab proxy เข้าถึงได้")
     ap.add_argument("--port", type=int, default=7870)
     args = ap.parse_args(argv)
     args.input_dir = args.input_dir or os.path.join(args.work_dir, "inputs")
