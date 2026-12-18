@@ -1,0 +1,9 @@
+# RMB Image Studio (ขั้นที่ 2 ของ notebook ติดตั้งให้อัตโนมัติ)
+pyyaml>=6
+aiohttp>=3.9
+psutil>=5.9
+nvidia-ml-py>=12
+pillow>=10
+huggingface_hub>=0.26
+google-genai>=1.0
+deep-translator>=1.11
