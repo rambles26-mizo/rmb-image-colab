@@ -1,8 +1,11 @@
 # BUILD_STATUS
 
-**สถานะ: 🟡 พร้อมรีวิว v1.1.1 (ยังไม่ได้ทดสอบบน GPU / Colab จริง)**
+**สถานะ: 🟢 MERGED (`main`) · v1.1.1 + Notebook Live Stage Telemetry 1→7 (`RMB_WEBHOOK_URL` ใน `rmb_image_studio.ipynb` · ข้ามเงียบ ๆ เมื่อไม่ตั้ง Secret · ยังไม่ได้ทดสอบบน GPU / Colab จริง)**
 
-## v1.1.1 · แก้ขั้นที่ 2 และลิงก์ Colab (branch `claude/project-thread-vwudek` ต่อจาก v1.1.0)
+## v1.1.1 + Hub Telemetry · รายงานสถานะ 1→7 สดไปยัง RMB Studio Control Hub
+- เพิ่มฟังก์ชันไม่บล็อก `_rmb_hub_ping` ในขั้นที่ 0, 1, 2, 4, 5 และ 7 ของ `rmb_image_studio.ipynb` ส่งสถานะ `gpu → drive → code → comfy → studio → tunnel → ready → idle` พร้อมลิงก์ Studio ไปยัง `RMB_WEBHOOK_URL` อัตโนมัติ (compile ผ่านทุกเซลล์)
+
+## v1.1.1 · แก้ขั้นที่ 2 และลิงก์ Colab (merged PR #4)
 
 | # | ส่วน | ไฟล์หลัก | สถานะ |
 |---|---|---|---|
