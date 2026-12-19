@@ -47,3 +47,5 @@
 - Playwright v1.1.0: เดสก์ท็อป 1440/1280/1100 และ iPhone 13 ไม่มี JS error ไม่มี scroll แนวนอน ทดสอบ Generate → Step Line, ส่งเข้า Video + ชื่อซ้ำ, Upscale แล้วส่งต่อ, ลบ 2 ขั้นตอน, Live Log, ตั้งค่า, caption JSON ผิด → จุดส้ม
 - Playwright: หน้า Studio / Dashboard / Monitor บนเดสก์ท็อปและมือถือ ไม่มี JS error, ทดสอบ Generate, อัปโหลด, Precise Edit, Before/After, Diff, ส่งเข้า Video Studio
 - ยังไม่ได้ทดสอบ: GPU L4 จริง, การโหลดจาก Hugging Face จริง, ComfyUI จริง (เครื่องทดสอบติดตั้ง torch ไม่ได้ จึงตรวจชื่อ input ของโหนดแบบ static จาก source ของ ComfyUI)
+
+- **2026-12-19 (Hub HW Telemetry):** Added lightweight 18-second live CPU/GPU/VRAM/RAM/Disk telemetry reporting (`event=telemetry` in `rmb_image_studio.ipynb`) for RMB Studio Control Hub active hardware monitors (zero extra threads, no change to Classic/Manual behavior).
